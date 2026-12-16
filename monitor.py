@@ -150,6 +150,8 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
     Raises OSError if the file cannot be read and UnicodeDecodeError if
     the line is not valid UTF-8.
     """
+    if block_size <= 0:
+        raise ValueError("block_size must be positive")
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()

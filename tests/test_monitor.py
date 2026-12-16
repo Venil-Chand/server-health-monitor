@@ -73,6 +73,12 @@ class BackupLogTests(TempDirTestCase):
         self.assertEqual(monitor.read_last_non_empty_line(path, block_size=3), entry)
         self.assertEqual(monitor.check_backup_log(path)["status"], "SUCCESS")
 
+    def test_invalid_block_sizes_fail_before_reading(self):
+        path = self.write_log("backup")
+        for size in (0, -1):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "block_size"):
+                monitor.read_last_non_empty_line(path, block_size=size)
+
     def test_successful_backup_detected(self):
         path = self.write_log(
             "2026-10-10 23:00:00 FAILED Backup interrupted\n"
