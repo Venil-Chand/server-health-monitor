@@ -165,7 +165,9 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
             complete_lines = lines if position == 0 else lines[1:]
             for line in reversed(complete_lines):
                 if line.strip():
-                    return line.decode("utf-8").lstrip("\ufeff").strip()
+                    text = line.decode("utf-8").lstrip("\ufeff").strip()
+                    if text:
+                        return text
     return None
 
 

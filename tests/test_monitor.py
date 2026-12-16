@@ -67,6 +67,12 @@ class TempDirTestCase(unittest.TestCase):
 
 class BackupLogTests(TempDirTestCase):
 
+    def test_unicode_whitespace_does_not_hide_the_last_backup(self):
+        entry = "2026-10-11 23:00:00 SUCCESS Daily backup"
+        path = self.write_log(entry + "\r\n\u00a0\u3000\r\n")
+        self.assertEqual(monitor.read_last_non_empty_line(path, block_size=3), entry)
+        self.assertEqual(monitor.check_backup_log(path)["status"], "SUCCESS")
+
     def test_successful_backup_detected(self):
         path = self.write_log(
             "2026-10-10 23:00:00 FAILED Backup interrupted\n"
