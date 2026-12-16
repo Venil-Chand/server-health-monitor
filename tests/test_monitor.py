@@ -217,6 +217,15 @@ class HealthEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(status, "WARNING")
 
+    def test_future_backup_cannot_pass_the_freshness_check(self):
+        now = datetime(2026, 10, 11, 22, 59)
+        status, warnings = monitor.evaluate_health(
+            make_metrics(), SUCCESS_BACKUP, max_backup_age_hours=24, now=now
+        )
+        self.assertEqual(status, "WARNING")
+        self.assertIn("future", warnings[0])
+        self.assertEqual(monitor.evaluate_health(make_metrics(), SUCCESS_BACKUP, now=now)[0], "OK")
+
     def test_stale_backup_warns_only_when_enabled(self):
         now = datetime(2026, 10, 13, 12, 0)  # 37 hours after the backup
         status, _ = monitor.evaluate_health(make_metrics(), SUCCESS_BACKUP, now=now)

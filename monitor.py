@@ -284,7 +284,9 @@ def evaluate_health(
         # time of the machine that wrote the log (assumed to be this one).
         current = now or datetime.now()
         age = current - backup["timestamp"]
-        if age > timedelta(hours=max_backup_age_hours):
+        if age < timedelta(0):
+            warnings.append("Latest successful backup is dated in the future. Check the system clock.")
+        elif age > timedelta(hours=max_backup_age_hours):
             hours = age.total_seconds() / 3600
             warnings.append(
                 f"Latest successful backup is {hours:.1f} hours old, exceeding the "
