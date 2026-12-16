@@ -67,6 +67,18 @@ class TempDirTestCase(unittest.TestCase):
 
 class BackupLogTests(TempDirTestCase):
 
+    def test_unicode_whitespace_does_not_hide_the_last_backup(self):
+        entry = "2026-10-11 23:00:00 SUCCESS Daily backup"
+        path = self.write_log(entry + "\r\n\u00a0\u3000\r\n")
+        self.assertEqual(monitor.read_last_non_empty_line(path, block_size=3), entry)
+        self.assertEqual(monitor.check_backup_log(path)["status"], "SUCCESS")
+
+    def test_invalid_block_sizes_fail_before_reading(self):
+        path = self.write_log("backup")
+        for size in (0, -1):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "block_size"):
+                monitor.read_last_non_empty_line(path, block_size=size)
+
     def test_successful_backup_detected(self):
         path = self.write_log(
             "2026-10-10 23:00:00 FAILED Backup interrupted\n"
@@ -210,6 +222,15 @@ class HealthEvaluationTests(unittest.TestCase):
             make_metrics(disk=75.0), SUCCESS_BACKUP, disk_threshold=70
         )
         self.assertEqual(status, "WARNING")
+
+    def test_future_backup_cannot_pass_the_freshness_check(self):
+        now = datetime(2026, 10, 11, 22, 59)
+        status, warnings = monitor.evaluate_health(
+            make_metrics(), SUCCESS_BACKUP, max_backup_age_hours=24, now=now
+        )
+        self.assertEqual(status, "WARNING")
+        self.assertIn("future", warnings[0])
+        self.assertEqual(monitor.evaluate_health(make_metrics(), SUCCESS_BACKUP, now=now)[0], "OK")
 
     def test_stale_backup_warns_only_when_enabled(self):
         now = datetime(2026, 10, 13, 12, 0)  # 37 hours after the backup

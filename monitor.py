@@ -150,6 +150,8 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
     Raises OSError if the file cannot be read and UnicodeDecodeError if
     the line is not valid UTF-8.
     """
+    if block_size <= 0:
+        raise ValueError("block_size must be positive")
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()
@@ -165,7 +167,9 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
             complete_lines = lines if position == 0 else lines[1:]
             for line in reversed(complete_lines):
                 if line.strip():
-                    return line.decode("utf-8").lstrip("\ufeff").strip()
+                    text = line.decode("utf-8").lstrip("\ufeff").strip()
+                    if text:
+                        return text
     return None
 
 
@@ -282,7 +286,9 @@ def evaluate_health(
         # time of the machine that wrote the log (assumed to be this one).
         current = now or datetime.now()
         age = current - backup["timestamp"]
-        if age > timedelta(hours=max_backup_age_hours):
+        if age < timedelta(0):
+            warnings.append("Latest successful backup is dated in the future. Check the system clock.")
+        elif age > timedelta(hours=max_backup_age_hours):
             hours = age.total_seconds() / 3600
             warnings.append(
                 f"Latest successful backup is {hours:.1f} hours old, exceeding the "
