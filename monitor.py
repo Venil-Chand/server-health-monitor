@@ -242,19 +242,22 @@ def evaluate_health(
     memory_threshold: float = DEFAULT_MEMORY_THRESHOLD,
     max_backup_age_hours: Optional[float] = None,
     now: Optional[datetime] = None,
+    cpu_threshold: Optional[float] = None,
 ) -> tuple[str, list[str]]:
     """Compare metrics with thresholds and return (overall_status, warnings).
 
     A value exactly equal to a threshold does NOT trigger a warning; only a
     value greater than the threshold does. A metric that could not be
     collected always produces a warning, so the system is never reported
-    healthy on the basis of missing data. CPU usage is not compared with a
-    threshold in version 1, but a missing CPU reading still warns.
+    healthy on the basis of missing data. CPU thresholds are optional.
     """
     warnings: list[str] = []
 
-    if metrics.get("cpu_usage") is None:
+    cpu = metrics.get("cpu_usage")
+    if cpu is None:
         warnings.append("CPU usage could not be collected.")
+    elif cpu_threshold is not None and cpu > cpu_threshold:
+        warnings.append(f"CPU usage is {cpu:.1f}%, exceeding the {cpu_threshold:g}% threshold.")
 
     memory = metrics.get("memory_usage")
     if memory is None:
@@ -487,6 +490,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="warn when memory usage is greater than this percent (default: %(default)s)",
     )
     parser.add_argument(
+        "--cpu-threshold", type=_bounded_number(float, 0, 100, "--cpu-threshold"),
+        help="warn when sampled CPU usage exceeds this percent",
+    )
+    parser.add_argument(
         "--cpu-interval", type=_bounded_number(float, 0.1, 10, "--cpu-interval"),
         default=DEFAULT_CPU_INTERVAL,
         help="seconds to sample CPU usage over (default: %(default)s)",
@@ -517,6 +524,7 @@ def run_check(args: argparse.Namespace) -> int:
     backup = check_backup_log(args.backup_log)
     overall, warnings = evaluate_health(
         metrics, backup,
+        cpu_threshold=args.cpu_threshold,
         disk_threshold=args.disk_threshold,
         memory_threshold=args.memory_threshold,
         max_backup_age_hours=args.max_backup_age_hours,

@@ -200,7 +200,7 @@ Anything other than `SUCCESS` produces a warning.
 | Disk usage | greater than 85% |
 | Memory usage | greater than 90% |
 | Backup status | anything other than `SUCCESS` |
-| CPU usage | recorded only; warns only if it cannot be collected |
+| CPU usage | warns on collection failure and optionally above the configured CPU threshold |
 
 A value exactly equal to a threshold (e.g. disk at 85.0%) does **not** warn. Percentages are rounded to one decimal place before comparison, so the number shown is the number that was evaluated.
 
@@ -363,7 +363,7 @@ Edit your crontab with `crontab -e` and add:
 - **A `SUCCESS` entry does not guarantee a usable backup.** It means the backup software *reported* success. It does not prove the data is complete, uncorrupted or restorable. The only real proof is regular, documented **test restores**.
 - **Only the latest entry is checked.** A failure followed by a later success is reported as `SUCCESS`.
 - **Log timestamps have no time zone.** The optional backup-age check assumes they are in the local time of the machine running the monitor.
-- **CPU usage is a snapshot** over a short interval and is not evaluated against a threshold in Version 1.
+- **CPU usage is a snapshot** over a short interval. Use --cpu-threshold 90 to warn above 90% average usage during that sample.
 - **Not an enterprise monitoring platform.** This is an educational portfolio project. Production use would need, at a minimum: alerting, central collection, secure remote transport, authentication, log rotation and retention policies, security review, testing on the target operating systems and backup products, and operational validation over time.
 
 ## Future Improvements

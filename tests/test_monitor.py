@@ -396,6 +396,18 @@ class CommandLineTests(TempDirTestCase):
             code, _ = self.run_main(["--disk-path", str(self.tmp)])
         self.assertEqual(code, monitor.EXIT_ERROR)
 
+    def test_cpu_limit_is_optional_and_only_warns_above_threshold(self):
+        db = self.tmp / "cpu.db"
+        log = self.write_log("2026-10-11 23:00:00 SUCCESS")
+        args = ["--database", str(db), "--backup-log", str(log), "--disk-path", str(self.tmp)]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics(cpu=87)):
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_OK)
+            self.assertEqual(self.run_main(args + ["--cpu-threshold", "87"])[0], monitor.EXIT_OK)
+            code, output = self.run_main(args + ["--cpu-threshold", "86"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertIn("CPU usage is 87.0%", output)
+        self.assertEqual(monitor.get_recent_checks(db, 1)[0]["overall_status"], "WARNING")
+
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
         self.assertEqual(code, monitor.EXIT_OK)
