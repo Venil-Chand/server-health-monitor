@@ -6,7 +6,7 @@ Runs a single health check of the machine it is executed on:
 * the status of the most recent entry in a backup log file
 
 Results are evaluated against warning thresholds, printed as a terminal
-dashboard and saved to a local SQLite database. The script runs once and
+dashboard and saved to a local SQLite database. By default the script runs once and
 exits, so it can be scheduled with Windows Task Scheduler or Linux cron.
 
 Exit codes (useful for schedulers and other automation):
@@ -25,6 +25,7 @@ import argparse
 import logging
 import os
 import platform
+import time
 import socket
 import sqlite3
 import sys
@@ -519,6 +520,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--interval", type=_bounded_number(float, 0.1, 86400, "--interval"),
+                        help="seconds to wait between completed checks")
+    parser.add_argument("--count", type=_bounded_number(int, 1, 1000000, "--count"),
+                        help="stop after this many checks when using --interval")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
@@ -529,6 +534,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.count is not None and args.interval is None:
+        parser.error("--count requires --interval")
+    if args.interval is not None and args.history is not None:
+        parser.error("--interval cannot be used with --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
     if args.hostname is not None and args.history is None:
@@ -656,7 +665,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return EXIT_ERROR
 
-    return run_check(args)
+    if args.interval is None:
+        return run_check(args)
+    completed = 0
+    result = EXIT_OK
+    try:
+        while True:
+            code = run_check(args)
+            sys.stdout.flush()
+            if code == EXIT_ERROR:
+                return code
+            if code == EXIT_WARNING:
+                result = code
+            completed += 1
+            if completed == args.count:
+                return result
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

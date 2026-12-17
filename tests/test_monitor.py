@@ -478,6 +478,14 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(row["hostname"], "' =1+1")
         self.assertEqual(row["warning_details"], record["warning_details"])
 
+    def test_repeat_preserves_warnings_and_stops_on_storage_errors(self):
+        args = ["--disk-path", str(self.tmp), "--interval", "2", "--count", "2"]
+        with mock.patch.object(monitor, "run_check", side_effect=[1, 0, 3]), \
+                mock.patch.object(monitor.time, "sleep") as sleep:
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_WARNING)
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
+        sleep.assert_called_once_with(2)
+
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
         self.assertEqual(code, monitor.EXIT_OK)
