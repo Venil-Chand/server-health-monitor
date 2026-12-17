@@ -9,6 +9,7 @@ mocked so results do not depend on the computer running the tests.
 """
 
 import sqlite3
+import json
 import io
 import logging
 import sys
@@ -424,6 +425,17 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_WARNING)
         self.assertIn("CPU usage is 87.0%", output)
         self.assertEqual(monitor.get_recent_checks(db, 1)[0]["overall_status"], "WARNING")
+
+    def test_json_history_is_parseable_when_empty_and_filtered(self):
+        db = self.tmp / "history.db"
+        args = ["--database", str(db), "--history", "2", "--json"]
+        self.assertEqual(json.loads(self.run_main(args)[1]), [])
+        monitor.init_database(db)
+        record = DatabaseTests().record("WARNING", "First line\nSecond line")
+        monitor.save_health_check(db, record)
+        code, output = self.run_main(args + ["--warnings-only"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertEqual(json.loads(output), [dict(record, id=1)])
 
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
