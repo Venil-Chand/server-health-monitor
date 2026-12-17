@@ -19,6 +19,7 @@ Exit codes (useful for schedulers and other automation):
 
 from __future__ import annotations
 
+import json
 import argparse
 import logging
 import os
@@ -242,19 +243,22 @@ def evaluate_health(
     memory_threshold: float = DEFAULT_MEMORY_THRESHOLD,
     max_backup_age_hours: Optional[float] = None,
     now: Optional[datetime] = None,
+    cpu_threshold: Optional[float] = None,
 ) -> tuple[str, list[str]]:
     """Compare metrics with thresholds and return (overall_status, warnings).
 
     A value exactly equal to a threshold does NOT trigger a warning; only a
     value greater than the threshold does. A metric that could not be
     collected always produces a warning, so the system is never reported
-    healthy on the basis of missing data. CPU usage is not compared with a
-    threshold in version 1, but a missing CPU reading still warns.
+    healthy on the basis of missing data. CPU thresholds are optional.
     """
     warnings: list[str] = []
 
-    if metrics.get("cpu_usage") is None:
+    cpu = metrics.get("cpu_usage")
+    if cpu is None:
         warnings.append("CPU usage could not be collected.")
+    elif cpu_threshold is not None and cpu > cpu_threshold:
+        warnings.append(f"CPU usage is {cpu:.1f}%, exceeding the {cpu_threshold:g}% threshold.")
 
     memory = metrics.get("memory_usage")
     if memory is None:
@@ -351,13 +355,17 @@ def save_health_check(db_path: Path, record: dict[str, Any]) -> int:
             return int(cursor.lastrowid)
 
 
-def get_recent_checks(db_path: Path, limit: int) -> list[dict[str, Any]]:
+def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
-    with closing(sqlite3.connect(db_path)) as conn:
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM health_checks ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
+        query = "SELECT * FROM health_checks"
+        parameters = []
+        if warnings_only:
+            query += " WHERE overall_status = ?"
+            parameters.append(STATUS_WARNING)
+        rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -487,6 +495,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="warn when memory usage is greater than this percent (default: %(default)s)",
     )
     parser.add_argument(
+        "--cpu-threshold", type=_bounded_number(float, 0, 100, "--cpu-threshold"),
+        help="warn when sampled CPU usage exceeds this percent",
+    )
+    parser.add_argument(
         "--cpu-interval", type=_bounded_number(float, 0.1, 10, "--cpu-interval"),
         default=DEFAULT_CPU_INTERVAL,
         help="seconds to sample CPU usage over (default: %(default)s)",
@@ -499,9 +511,17 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--warnings-only", action="store_true",
+                        help="with --history, return only checks that raised warnings")
+    parser.add_argument("--json", action="store_true",
+                        help="with --history, print records as a JSON array")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.json and args.history is None:
+        parser.error("--json requires --history")
+    if args.warnings_only and args.history is None:
+        parser.error("--warnings-only requires --history")
     if args.history is None and not Path(args.disk_path).exists():
         parser.error(f"--disk-path does not exist: {args.disk_path}")
     return args
@@ -517,6 +537,7 @@ def run_check(args: argparse.Namespace) -> int:
     backup = check_backup_log(args.backup_log)
     overall, warnings = evaluate_health(
         metrics, backup,
+        cpu_threshold=args.cpu_threshold,
         disk_threshold=args.disk_threshold,
         memory_threshold=args.memory_threshold,
         max_backup_age_hours=args.max_backup_age_hours,
@@ -558,15 +579,22 @@ def run_check(args: argparse.Namespace) -> int:
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     if not args.database.exists():
-        print(f"No monitoring records found (database {args.database} does not exist yet).")
+        if args.json:
+            print("[]")
+        else:
+            print(f"No monitoring records found (database {args.database} does not exist yet).")
         return EXIT_OK
     try:
-        records = get_recent_checks(args.database, args.history)
+        records = get_recent_checks(args.database, args.history, warnings_only=args.warnings_only)
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
-        print(f"ERROR: Could not read monitoring history ({exc}).")
+        print(f"ERROR: Could not read monitoring history ({exc}).",
+              file=sys.stderr if args.json else sys.stdout)
         return EXIT_ERROR
-    print_history(records)
+    if args.json:
+        print(json.dumps(records))
+    else:
+        print_history(records)
     return EXIT_OK
 
 

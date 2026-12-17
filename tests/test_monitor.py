@@ -8,6 +8,8 @@ backup.log and system_health.db are never touched. System metrics are
 mocked so results do not depend on the computer running the tests.
 """
 
+import sqlite3
+import json
 import io
 import logging
 import sys
@@ -290,6 +292,22 @@ class DatabaseTests(TempDirTestCase):
             "warning_details": warnings,
         }
 
+    def test_history_reads_never_create_a_missing_database(self):
+        db = self.tmp / "checks #1.db"
+        with self.assertRaises(sqlite3.OperationalError):
+            monitor.get_recent_checks(db, 1)
+        self.assertFalse(db.exists())
+        monitor.init_database(db)
+        self.assertEqual(monitor.get_recent_checks(db, 1), [])
+
+    def test_warning_filter_precedes_the_history_limit(self):
+        db = self.tmp / "warnings.db"
+        monitor.init_database(db)
+        monitor.save_health_check(db, self.record("WARNING", "Disk full"))
+        monitor.save_health_check(db, self.record())
+        records = monitor.get_recent_checks(db, 1, warnings_only=True)
+        self.assertEqual([row["warning_details"] for row in records], ["Disk full"])
+
     def test_insert_and_retrieve(self):
         db = self.tmp / "test.db"
         monitor.init_database(db)
@@ -395,6 +413,29 @@ class CommandLineTests(TempDirTestCase):
         with mock.patch.object(monitor, "psutil", None):
             code, _ = self.run_main(["--disk-path", str(self.tmp)])
         self.assertEqual(code, monitor.EXIT_ERROR)
+
+    def test_cpu_limit_is_optional_and_only_warns_above_threshold(self):
+        db = self.tmp / "cpu.db"
+        log = self.write_log("2026-10-11 23:00:00 SUCCESS")
+        args = ["--database", str(db), "--backup-log", str(log), "--disk-path", str(self.tmp)]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics(cpu=87)):
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_OK)
+            self.assertEqual(self.run_main(args + ["--cpu-threshold", "87"])[0], monitor.EXIT_OK)
+            code, output = self.run_main(args + ["--cpu-threshold", "86"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertIn("CPU usage is 87.0%", output)
+        self.assertEqual(monitor.get_recent_checks(db, 1)[0]["overall_status"], "WARNING")
+
+    def test_json_history_is_parseable_when_empty_and_filtered(self):
+        db = self.tmp / "history.db"
+        args = ["--database", str(db), "--history", "2", "--json"]
+        self.assertEqual(json.loads(self.run_main(args)[1]), [])
+        monitor.init_database(db)
+        record = DatabaseTests().record("WARNING", "First line\nSecond line")
+        monitor.save_health_check(db, record)
+        code, output = self.run_main(args + ["--warnings-only"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertEqual(json.loads(output), [dict(record, id=1)])
 
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
