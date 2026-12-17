@@ -514,12 +514,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
     parser.add_argument("--json", action="store_true",
-                        help="with --history, print records as a JSON array")
+                        help="print a live check as a JSON object or history as a JSON array")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
-    if args.json and args.history is None:
-        parser.error("--json requires --history")
     if args.warnings_only and args.history is None:
         parser.error("--warnings-only requires --history")
     if args.history is None and not Path(args.disk_path).exists():
@@ -549,7 +547,8 @@ def run_check(args: argparse.Namespace) -> int:
     # also reflected in the saved status and the exit code.
     overall = STATUS_WARNING if warnings else STATUS_OK
 
-    print_dashboard(metrics, backup, overall, warnings)
+    if not args.json:
+        print_dashboard(metrics, backup, overall, warnings)
 
     record = {
         "timestamp": metrics["timestamp"].isoformat(timespec="seconds"),
@@ -567,12 +566,16 @@ def run_check(args: argparse.Namespace) -> int:
     except (sqlite3.Error, OSError) as exc:
         # A failure of the monitoring tool itself, not of the monitored system.
         logger.error("Could not save monitoring record to %s: %s", args.database, exc)
-        print(f"ERROR: Monitoring record could NOT be saved ({exc}).")
-        print(SEPARATOR)
+        if not args.json:
+            print(f"ERROR: Monitoring record could NOT be saved ({exc}).")
+            print(SEPARATOR)
         return EXIT_ERROR
 
-    print("Monitoring record saved successfully.")
-    print(SEPARATOR)
+    if args.json:
+        print(json.dumps(record))
+    else:
+        print("Monitoring record saved successfully.")
+        print(SEPARATOR)
     return EXIT_OK if overall == STATUS_OK else EXIT_WARNING
 
 

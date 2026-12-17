@@ -426,6 +426,20 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("CPU usage is 87.0%", output)
         self.assertEqual(monitor.get_recent_checks(db, 1)[0]["overall_status"], "WARNING")
 
+    def test_live_json_matches_saved_warning_and_exit_code(self):
+        db = self.tmp / "live.db"
+        log = self.write_log("2026-10-11 23:00:00 FAILED")
+        args = ["--json", "--disk-path", str(self.tmp), "--database", str(db),
+                "--backup-log", str(log)]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics()):
+            code, output = self.run_main(args)
+            failed, failed_output = self.run_main(args + ["--database", str(self.tmp)])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        saved = monitor.get_recent_checks(db, 1)[0]
+        saved.pop("id")
+        self.assertEqual(json.loads(output), saved)
+        self.assertEqual((failed, failed_output), (monitor.EXIT_ERROR, ""))
+
     def test_json_history_is_parseable_when_empty_and_filtered(self):
         db = self.tmp / "history.db"
         args = ["--database", str(db), "--history", "2", "--json"]
