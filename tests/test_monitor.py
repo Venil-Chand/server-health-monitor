@@ -426,6 +426,33 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("CPU usage is 87.0%", output)
         self.assertEqual(monitor.get_recent_checks(db, 1)[0]["overall_status"], "WARNING")
 
+    def test_live_json_matches_saved_warning_and_exit_code(self):
+        db = self.tmp / "live.db"
+        log = self.write_log("2026-10-11 23:00:00 FAILED")
+        args = ["--json", "--disk-path", str(self.tmp), "--database", str(db),
+                "--backup-log", str(log)]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics()):
+            code, output = self.run_main(args)
+            failed, failed_output = self.run_main(args + ["--database", str(self.tmp)])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        saved = monitor.get_recent_checks(db, 1)[0]
+        saved.pop("id")
+        self.assertEqual(json.loads(output), saved)
+        self.assertEqual((failed, failed_output), (monitor.EXIT_ERROR, ""))
+
+    def test_hostname_filter_combines_with_warnings_before_limiting(self):
+        db = self.tmp / "hosts.db"
+        monitor.init_database(db)
+        record = DatabaseTests().record("WARNING", "Backup missing")
+        host = "alpha' OR 1=1 --"
+        monitor.save_health_check(db, dict(record, hostname=host))
+        monitor.save_health_check(db, dict(record, hostname=host, overall_status="OK"))
+        monitor.save_health_check(db, record)
+        code, output = self.run_main(["--database", str(db), "--history", "1",
+                                      "--hostname", host, "--warnings-only", "--json"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertEqual([row["id"] for row in json.loads(output)], [1])
+
     def test_json_history_is_parseable_when_empty_and_filtered(self):
         db = self.tmp / "history.db"
         args = ["--database", str(db), "--history", "2", "--json"]
