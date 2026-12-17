@@ -440,6 +440,19 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(json.loads(output), saved)
         self.assertEqual((failed, failed_output), (monitor.EXIT_ERROR, ""))
 
+    def test_hostname_filter_combines_with_warnings_before_limiting(self):
+        db = self.tmp / "hosts.db"
+        monitor.init_database(db)
+        record = DatabaseTests().record("WARNING", "Backup missing")
+        host = "alpha' OR 1=1 --"
+        monitor.save_health_check(db, dict(record, hostname=host))
+        monitor.save_health_check(db, dict(record, hostname=host, overall_status="OK"))
+        monitor.save_health_check(db, record)
+        code, output = self.run_main(["--database", str(db), "--history", "1",
+                                      "--hostname", host, "--warnings-only", "--json"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertEqual([row["id"] for row in json.loads(output)], [1])
+
     def test_json_history_is_parseable_when_empty_and_filtered(self):
         db = self.tmp / "history.db"
         args = ["--database", str(db), "--history", "2", "--json"]
