@@ -299,6 +299,14 @@ class DatabaseTests(TempDirTestCase):
         monitor.init_database(db)
         self.assertEqual(monitor.get_recent_checks(db, 1), [])
 
+    def test_warning_filter_precedes_the_history_limit(self):
+        db = self.tmp / "warnings.db"
+        monitor.init_database(db)
+        monitor.save_health_check(db, self.record("WARNING", "Disk full"))
+        monitor.save_health_check(db, self.record())
+        records = monitor.get_recent_checks(db, 1, warnings_only=True)
+        self.assertEqual([row["warning_details"] for row in records], ["Disk full"])
+
     def test_insert_and_retrieve(self):
         db = self.tmp / "test.db"
         monitor.init_database(db)

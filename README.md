@@ -146,6 +146,7 @@ python monitor.py
 | Command | What it does |
 |---|---|
 | `python monitor.py` | Runs one monitoring check, prints the dashboard and saves the result. |
+| python monitor.py --history 5 --warnings-only | Show the five most recent warnings, skipping healthy checks. |
 | `python monitor.py --history 10` | Shows the 10 most recent saved checks (1–1000). Does not run a new check. |
 | `python monitor.py --help` | Lists every option. |
 | `python monitor.py --disk-path D:\` | Monitors a different drive (Linux example: `--disk-path /var`). |

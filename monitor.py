@@ -354,14 +354,17 @@ def save_health_check(db_path: Path, record: dict[str, Any]) -> int:
             return int(cursor.lastrowid)
 
 
-def get_recent_checks(db_path: Path, limit: int) -> list[dict[str, Any]]:
+def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
     uri = db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM health_checks ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
+        query = "SELECT * FROM health_checks"
+        parameters = []
+        if warnings_only:
+            query += " WHERE overall_status = ?"
+            parameters.append(STATUS_WARNING)
+        rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -507,9 +510,13 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--warnings-only", action="store_true",
+                        help="with --history, return only checks that raised warnings")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.warnings_only and args.history is None:
+        parser.error("--warnings-only requires --history")
     if args.history is None and not Path(args.disk_path).exists():
         parser.error(f"--disk-path does not exist: {args.disk_path}")
     return args
@@ -570,7 +577,7 @@ def show_history(args: argparse.Namespace) -> int:
         print(f"No monitoring records found (database {args.database} does not exist yet).")
         return EXIT_OK
     try:
-        records = get_recent_checks(args.database, args.history)
+        records = get_recent_checks(args.database, args.history, warnings_only=args.warnings_only)
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).")
