@@ -19,6 +19,7 @@ Exit codes (useful for schedulers and other automation):
 
 from __future__ import annotations
 
+import csv
 import json
 import argparse
 import logging
@@ -521,11 +522,15 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
-    parser.add_argument("--json", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
+    output.add_argument("--json", action="store_true",
                         help="print a live check as a JSON object or history as a JSON array")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.csv and args.history is None:
+        parser.error("--csv requires --history")
     if args.hostname is not None and args.history is None:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
@@ -589,10 +594,27 @@ def run_check(args: argparse.Namespace) -> int:
     return EXIT_OK if overall == STATUS_OK else EXIT_WARNING
 
 
+def print_csv(records):
+    fields = ("id", "timestamp", "hostname", "cpu_usage", "memory_usage", "disk_usage",
+              "backup_status", "overall_status", "warning_details")
+    writer = csv.writer(sys.stdout, lineterminator="\n", quoting=csv.QUOTE_ALL)
+    writer.writerow(fields)
+    for record in records:
+        values = []
+        for field in fields:
+            value = record[field]
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                value = "'" + value
+            values.append(value)
+        writer.writerow(values)
+
+
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     if not args.database.exists():
-        if args.json:
+        if args.csv:
+            print_csv([])
+        elif args.json:
             print("[]")
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
@@ -603,9 +625,11 @@ def show_history(args: argparse.Namespace) -> int:
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json else sys.stdout)
+              file=sys.stderr if args.json or args.csv else sys.stdout)
         return EXIT_ERROR
-    if args.json:
+    if args.csv:
+        print_csv(records)
+    elif args.json:
         print(json.dumps(records))
     else:
         print_history(records)
