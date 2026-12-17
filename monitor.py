@@ -470,7 +470,7 @@ def _bounded_number(kind: type, minimum: float, maximum: float, name: str):
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
-        prog="monitor.py",
+        prog="monitor.py", allow_abbrev=False,
         description="Run one server health and backup log check, then exit.",
         epilog="Exit codes: 0 = OK, 1 = WARNING, 2 = invalid arguments, "
                "3 = monitoring tool error.",
@@ -524,6 +524,33 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="seconds to wait between completed checks")
     parser.add_argument("--count", type=_bounded_number(int, 1, 1000000, "--count"),
                         help="stop after this many checks when using --interval")
+    config_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    config_parser.add_argument("--config", type=Path)
+    parser.add_argument("--config", type=Path, help="JSON defaults for paths and thresholds")
+    config, _ = config_parser.parse_known_args(argv)
+    if config.config is not None:
+        try:
+            settings = json.loads(config.config.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            parser.error("Cannot read --config as JSON")
+        numeric = {"cpu_threshold", "memory_threshold", "disk_threshold",
+                   "max_backup_age_hours", "cpu_interval"}
+        paths = {"database", "backup_log", "disk_path"}
+        if not isinstance(settings, dict) or settings.keys() - (numeric | paths):
+            parser.error("Expected a JSON object with supported configuration keys")
+        defaults = {}
+        for key, value in settings.items():
+            if key in numeric:
+                if type(value) not in (int, float):
+                    parser.error(f"{key} must be numeric")
+                # String defaults use the same argparse converters as command-line values.
+                defaults[key] = str(value)
+            else:
+                if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                    parser.error(f"{key} must be a nonempty path")
+                defaults[key] = str(config.config.absolute().parent / value)
+        parser.set_defaults(**defaults)
+
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")

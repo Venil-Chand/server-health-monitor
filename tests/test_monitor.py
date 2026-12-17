@@ -486,6 +486,18 @@ class CommandLineTests(TempDirTestCase):
             self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
         sleep.assert_called_once_with(2)
 
+    def test_config_paths_thresholds_and_cli_precedence(self):
+        path = self.tmp / "local.json"
+        path.write_text(json.dumps({"database": "checks.db", "cpu_threshold": 70,
+                                    "memory_threshold": 90, "disk_path": "."}))
+        args = monitor.parse_arguments(["--config", str(path), "--cpu-threshold", "85"])
+        self.assertEqual(args.database, self.tmp / "checks.db")
+        self.assertEqual((args.cpu_threshold, args.memory_threshold), (85, 90))
+        for invalid in ({"cpu_threshold": 120}, {"memory_threshold": False}, {"typo": 1}):
+            path.write_text(json.dumps(invalid))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--config", str(path), "--history", "1"])
+
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
         self.assertEqual(code, monitor.EXIT_OK)
