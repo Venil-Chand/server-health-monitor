@@ -10,6 +10,14 @@ It runs **one check and exits**, so it is designed to be scheduled with Windows 
 
 ---
 
+## Optional JSON settings
+
+Example settings.json for a local deployment
+
+    {"database": "health.db", "backup_log": "backup.log", "cpu_threshold": 90}
+
+Other supported keys are disk_path, disk_threshold, memory_threshold, cpu_interval and max_backup_age_hours. Use numeric values for thresholds and intervals.
+
 ## Project Overview
 
 MSPs look after servers for many client businesses at once. Technicians cannot log in to every machine every day, so they depend on automated checks that answer two questions quickly:
@@ -149,6 +157,8 @@ python monitor.py
 | python monitor.py --history 5 --warnings-only | Show the five most recent warnings, skipping healthy checks. |
 | python monitor.py --json | Run and save one check, then print its JSON object. Warnings retain exit code 1. A save failure leaves stdout empty and reports the error on stderr. |
 | python monitor.py --history 10 --hostname web01 | Show the latest ten checks for the exact recorded hostname. Combine with --warnings-only or --json. |
+| python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
+| python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
 | `python monitor.py --history 10` | Shows the 10 most recent saved checks (1–1000). Does not run a new check. |
 | `python monitor.py --help` | Lists every option. |
@@ -311,7 +321,7 @@ To see a disk warning without filling your disk, lower the threshold: `python mo
 
 ## Scheduling
 
-The tool runs once and exits; it has no `while True` loop and is not a background service. The operating system's scheduler starts it at a fixed interval. Each run adds one row to the database.
+By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
 
 ### Windows Task Scheduler (every 5 minutes)
 
@@ -373,7 +383,6 @@ Edit your crontab with `crontab -e` and add:
 ## Future Improvements
 
 - Email and Microsoft Teams notifications when a check returns WARNING
-- Configurable thresholds and paths in a JSON configuration file
 - Richer backup age monitoring, such as checking for missed backup windows
 - Monitoring multiple disks and multiple servers
 - Remote collection using secure protocols (e.g. SSH or HTTPS with authentication)

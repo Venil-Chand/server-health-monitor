@@ -6,7 +6,7 @@ Runs a single health check of the machine it is executed on:
 * the status of the most recent entry in a backup log file
 
 Results are evaluated against warning thresholds, printed as a terminal
-dashboard and saved to a local SQLite database. The script runs once and
+dashboard and saved to a local SQLite database. By default the script runs once and
 exits, so it can be scheduled with Windows Task Scheduler or Linux cron.
 
 Exit codes (useful for schedulers and other automation):
@@ -19,11 +19,13 @@ Exit codes (useful for schedulers and other automation):
 
 from __future__ import annotations
 
+import csv
 import json
 import argparse
 import logging
 import os
 import platform
+import time
 import socket
 import sqlite3
 import sys
@@ -468,7 +470,7 @@ def _bounded_number(kind: type, minimum: float, maximum: float, name: str):
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
-        prog="monitor.py",
+        prog="monitor.py", allow_abbrev=False,
         description="Run one server health and backup log check, then exit.",
         epilog="Exit codes: 0 = OK, 1 = WARNING, 2 = invalid arguments, "
                "3 = monitoring tool error.",
@@ -518,14 +520,53 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--interval", type=_bounded_number(float, 0.1, 86400, "--interval"),
+                        help="seconds to wait between completed checks")
+    parser.add_argument("--count", type=_bounded_number(int, 1, 1000000, "--count"),
+                        help="stop after this many checks when using --interval")
+    config_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    config_parser.add_argument("--config", type=Path)
+    parser.add_argument("--config", type=Path, help="JSON defaults for paths and thresholds")
+    config, _ = config_parser.parse_known_args(argv)
+    if config.config is not None:
+        try:
+            settings = json.loads(config.config.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            parser.error("Cannot read --config as JSON")
+        numeric = {"cpu_threshold", "memory_threshold", "disk_threshold",
+                   "max_backup_age_hours", "cpu_interval"}
+        paths = {"database", "backup_log", "disk_path"}
+        if not isinstance(settings, dict) or settings.keys() - (numeric | paths):
+            parser.error("Expected a JSON object with supported configuration keys")
+        defaults = {}
+        for key, value in settings.items():
+            if key in numeric:
+                if type(value) not in (int, float):
+                    parser.error(f"{key} must be numeric")
+                # String defaults use the same argparse converters as command-line values.
+                defaults[key] = str(value)
+            else:
+                if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                    parser.error(f"{key} must be a nonempty path")
+                defaults[key] = str(config.config.absolute().parent / value)
+        parser.set_defaults(**defaults)
+
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
-    parser.add_argument("--json", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
+    output.add_argument("--json", action="store_true",
                         help="print a live check as a JSON object or history as a JSON array")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.count is not None and args.interval is None:
+        parser.error("--count requires --interval")
+    if args.interval is not None and args.history is not None:
+        parser.error("--interval cannot be used with --history")
+    if args.csv and args.history is None:
+        parser.error("--csv requires --history")
     if args.hostname is not None and args.history is None:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
@@ -589,10 +630,27 @@ def run_check(args: argparse.Namespace) -> int:
     return EXIT_OK if overall == STATUS_OK else EXIT_WARNING
 
 
+def print_csv(records):
+    fields = ("id", "timestamp", "hostname", "cpu_usage", "memory_usage", "disk_usage",
+              "backup_status", "overall_status", "warning_details")
+    writer = csv.writer(sys.stdout, lineterminator="\n", quoting=csv.QUOTE_ALL)
+    writer.writerow(fields)
+    for record in records:
+        values = []
+        for field in fields:
+            value = record[field]
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                value = "'" + value
+            values.append(value)
+        writer.writerow(values)
+
+
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     if not args.database.exists():
-        if args.json:
+        if args.csv:
+            print_csv([])
+        elif args.json:
             print("[]")
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
@@ -603,9 +661,11 @@ def show_history(args: argparse.Namespace) -> int:
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json else sys.stdout)
+              file=sys.stderr if args.json or args.csv else sys.stdout)
         return EXIT_ERROR
-    if args.json:
+    if args.csv:
+        print_csv(records)
+    elif args.json:
         print(json.dumps(records))
     else:
         print_history(records)
@@ -632,7 +692,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return EXIT_ERROR
 
-    return run_check(args)
+    if args.interval is None:
+        return run_check(args)
+    completed = 0
+    result = EXIT_OK
+    try:
+        while True:
+            code = run_check(args)
+            sys.stdout.flush()
+            if code == EXIT_ERROR:
+                return code
+            if code == EXIT_WARNING:
+                result = code
+            completed += 1
+            if completed == args.count:
+                return result
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

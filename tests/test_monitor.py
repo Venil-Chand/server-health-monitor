@@ -10,6 +10,7 @@ mocked so results do not depend on the computer running the tests.
 
 import sqlite3
 import json
+import csv
 import io
 import logging
 import sys
@@ -463,6 +464,39 @@ class CommandLineTests(TempDirTestCase):
         code, output = self.run_main(args + ["--warnings-only"])
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertEqual(json.loads(output), [dict(record, id=1)])
+
+    def test_csv_history_quotes_multiline_details_and_protects_formula_cells(self):
+        db = self.tmp / "csv.db"
+        args = ["--history", "5", "--database", str(db), "--csv"]
+        self.assertIn("hostname", self.run_main(args)[1])
+        monitor.init_database(db)
+        record = DatabaseTests().record("WARNING", "Disk, low\nCheck space")
+        monitor.save_health_check(db, dict(record, hostname=" =1+1"))
+        code, output = self.run_main(args)
+        self.assertEqual(code, monitor.EXIT_OK)
+        row, = csv.DictReader(io.StringIO(output))
+        self.assertEqual(row["hostname"], "' =1+1")
+        self.assertEqual(row["warning_details"], record["warning_details"])
+
+    def test_repeat_preserves_warnings_and_stops_on_storage_errors(self):
+        args = ["--disk-path", str(self.tmp), "--interval", "2", "--count", "2"]
+        with mock.patch.object(monitor, "run_check", side_effect=[1, 0, 3]), \
+                mock.patch.object(monitor.time, "sleep") as sleep:
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_WARNING)
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
+        sleep.assert_called_once_with(2)
+
+    def test_config_paths_thresholds_and_cli_precedence(self):
+        path = self.tmp / "local.json"
+        path.write_text(json.dumps({"database": "checks.db", "cpu_threshold": 70,
+                                    "memory_threshold": 90, "disk_path": "."}))
+        args = monitor.parse_arguments(["--config", str(path), "--cpu-threshold", "85"])
+        self.assertEqual(args.database, self.tmp / "checks.db")
+        self.assertEqual((args.cpu_threshold, args.memory_threshold), (85, 90))
+        for invalid in ({"cpu_threshold": 120}, {"memory_threshold": False}, {"typo": 1}):
+            path.write_text(json.dumps(invalid))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--config", str(path), "--history", "1"])
 
     def test_history_without_database(self):
         code, output = self.run_main(["--database", str(self.tmp / "none.db"), "--history", "3"])
