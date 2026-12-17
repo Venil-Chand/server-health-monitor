@@ -356,7 +356,8 @@ def save_health_check(db_path: Path, record: dict[str, Any]) -> int:
 
 def get_recent_checks(db_path: Path, limit: int) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
-    with closing(sqlite3.connect(db_path)) as conn:
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM health_checks ORDER BY id DESC LIMIT ?", (limit,)

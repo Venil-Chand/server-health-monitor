@@ -8,6 +8,7 @@ backup.log and system_health.db are never touched. System metrics are
 mocked so results do not depend on the computer running the tests.
 """
 
+import sqlite3
 import io
 import logging
 import sys
@@ -289,6 +290,14 @@ class DatabaseTests(TempDirTestCase):
             "overall_status": overall,
             "warning_details": warnings,
         }
+
+    def test_history_reads_never_create_a_missing_database(self):
+        db = self.tmp / "checks #1.db"
+        with self.assertRaises(sqlite3.OperationalError):
+            monitor.get_recent_checks(db, 1)
+        self.assertFalse(db.exists())
+        monitor.init_database(db)
+        self.assertEqual(monitor.get_recent_checks(db, 1), [])
 
     def test_insert_and_retrieve(self):
         db = self.tmp / "test.db"
