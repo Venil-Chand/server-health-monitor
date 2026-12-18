@@ -436,6 +436,18 @@ def print_dashboard(
     print(SEPARATOR)
 
 
+def print_summary(records: list[dict[str, Any]]) -> None:
+    """Report the filtered sample without treating missing readings as zero."""
+    warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
+    print(f"Checks: {len(records)} | Warnings: {warnings}")
+    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
+        values = [row[key] for row in records if row[key] is not None]
+        average = sum(values) / len(values) if values else None
+        peak = max(values, default=None)
+        print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
+              f"({len(values)} {'reading' if len(values) == 1 else 'readings'})")
+
+
 def print_history(records: list[dict[str, Any]]) -> None:
     """Print saved monitoring records as a simple table."""
     if not records:
@@ -569,6 +581,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--summary", action="store_true",
+                        help="show averages, peaks and warning counts for selected history")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
     output.add_argument("--json", action="store_true",
                         help="print a live check as a JSON object or history as a JSON array")
@@ -581,6 +595,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--count requires --interval")
     if args.interval is not None and args.history is not None:
         parser.error("--interval cannot be used with --history")
+    if args.summary and args.history is None:
+        parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
     if args.hostname is not None and args.history is None:
@@ -664,7 +680,9 @@ def print_csv(records):
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     if not args.database.exists():
-        if args.csv:
+        if args.summary:
+            print_summary([])
+        elif args.csv:
             print_csv([])
         elif args.json:
             print("[]")
@@ -679,7 +697,9 @@ def show_history(args: argparse.Namespace) -> int:
         print(f"ERROR: Could not read monitoring history ({exc}).",
               file=sys.stderr if args.json or args.csv else sys.stdout)
         return EXIT_ERROR
-    if args.csv:
+    if args.summary:
+        print_summary(records)
+    elif args.csv:
         print_csv(records)
     elif args.json:
         print(json.dumps(records))

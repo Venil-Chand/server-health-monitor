@@ -481,6 +481,34 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertEqual(json.loads(output), [dict(record, id=1)])
 
+    def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        row = dict(DatabaseTests().record("WARNING"), hostname="web", disk_usage=None)
+        for cpu, memory in [(99, 99), (0, 20), (50, None)]:
+            monitor.save_health_check(db, dict(row, cpu_usage=cpu, memory_usage=memory))
+        monitor.save_health_check(db, dict(row, hostname="other"))
+        monitor.save_health_check(db, dict(row, overall_status="OK"))
+        code, text = self.run_main(["--database", str(db), "--history", "2", "--summary",
+                                    "--hostname", "web", "--warnings-only"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Checks: 2 | Warnings: 2", text)
+        self.assertIn("CPU: average 25.0%, peak 50.0% (2 readings)", text)
+        self.assertIn("Memory: average 20.0%, peak 20.0% (1 reading)", text)
+        self.assertIn("Disk: average N/A, peak N/A (0 readings)", text)
+
+    def test_empty_summary_is_read_only(self):
+        db = self.tmp / "missing.db"
+        code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Checks: 0 | Warnings: 0", text)
+        self.assertFalse(db.exists())
+
+    def test_summary_requires_history_and_excludes_exports(self):
+        for extra in ([], ["--history", "1", "--csv"], ["--history", "1", "--json"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--summary", *extra])
+
     def test_csv_history_quotes_multiline_details_and_protects_formula_cells(self):
         db = self.tmp / "csv.db"
         args = ["--history", "5", "--database", str(db), "--csv"]
