@@ -481,6 +481,53 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertEqual(json.loads(output), [dict(record, id=1)])
 
+    def test_html_report_filters_and_escapes_stored_text(self):
+        db = self.tmp / "checks.db"
+        report = self.tmp / "report.html"
+        monitor.init_database(db)
+        host = "<web>&" + chr(233)
+        row = dict(DatabaseTests().record("WARNING", "<script>alert(1)</script>"),
+                   hostname=host, cpu_usage=None)
+        monitor.save_health_check(db, dict(row, warning_details="old"))
+        monitor.save_health_check(db, row)
+        monitor.save_health_check(db, dict(row, hostname="other"))
+        monitor.save_health_check(db, dict(row, overall_status="OK"))
+        args = ["--database", str(db), "--history", "1", "--hostname", host,
+                "--warnings-only", "--html", str(report)]
+        self.assertEqual(self.run_main(args), (monitor.EXIT_OK, ""))
+        text = report.read_text(encoding="utf-8")
+        self.assertIn("Checks: 1 &middot; Warnings: 1", text)
+        self.assertIn("&lt;web&gt;&amp;" + chr(233), text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", text)
+        self.assertNotIn("<script>", text)
+        self.assertIn("<td>N/A</td>", text)
+        self.assertIn("<td>67.3%</td>", text)
+
+    def test_empty_report_does_not_create_database_or_replace_files(self):
+        db = self.tmp / "missing.db"
+        report = self.tmp / "report.html"
+        args = ["--database", str(db), "--history", "10", "--html", str(report)]
+        self.assertEqual(self.run_main(args)[0], monitor.EXIT_OK)
+        self.assertIn("No matching checks", report.read_text(encoding="utf-8"))
+        self.assertFalse(db.exists())
+        report.write_text("keep me")
+        self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
+        self.assertEqual(report.read_text(), "keep me")
+
+    def test_html_requires_history_and_a_separate_report(self):
+        for extra in ([], ["--history", "1", "--json"], ["--history", "1", "--summary"],
+                      ["--history", "1", "--csv"], ["--history", "1", "--database", "out.html"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--html", "out.html", *extra])
+
+    def test_unreadable_database_does_not_create_report(self):
+        db = self.tmp / "invalid.db"
+        db.write_text("not a database")
+        report = self.tmp / "report.html"
+        args = ["--database", str(db), "--history", "10", "--html", str(report)]
+        self.assertEqual(self.run_main(args), (monitor.EXIT_ERROR, ""))
+        self.assertFalse(report.exists())
+
     def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
         db = self.tmp / "checks.db"
         monitor.init_database(db)

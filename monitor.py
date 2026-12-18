@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import sys
 from contextlib import closing
+from html import escape
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -581,6 +582,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--html", type=Path, metavar="REPORT.html",
+                        help="write history to a new standalone HTML report")
     output.add_argument("--summary", action="store_true",
                         help="show averages, peaks and warning counts for selected history")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
@@ -595,6 +598,11 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--count requires --interval")
     if args.interval is not None and args.history is not None:
         parser.error("--interval cannot be used with --history")
+    if args.html is not None:
+        if args.history is None:
+            parser.error("--html requires --history")
+        if args.html.suffix.lower() != ".html" or args.html.resolve() == args.database.resolve():
+            parser.error("--html requires a separate .html file")
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
@@ -677,27 +685,74 @@ def print_csv(records):
         writer.writerow(values)
 
 
+def write_html_report(path: Path, records: list[dict[str, Any]]) -> None:
+    """Create an offline report. Treat every stored field as untrusted text."""
+    warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
+    headings = ("Timestamp", "Host", "CPU", "Memory", "Disk", "Backup", "Status", "Details")
+    with path.open("x", encoding="utf-8") as out:
+        out.write("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Server health report</title>
+<style>
+body {font: 1rem/1.5 system-ui; background: #f1f5f9; color: #162840; margin: 4vw}
+h1 {margin-bottom: 0}
+section {overflow-x: auto; border-radius: .7rem; background: white}
+table {width: 100%; border-collapse: collapse; text-align: left}
+caption {padding: 1rem; text-align: left}
+th, td {padding: .8rem; border-bottom: 1px solid #dce4ed; vertical-align: top}
+th {background: #18344d; color: white}
+td {min-width: 5em; overflow-wrap: anywhere}
+td:last-child {min-width: 14em; white-space: pre-wrap}
+.warning {background: #fff4d9; color: #713b00}
+@media print {section {overflow: visible} td, td:last-child {min-width: 0} body {font-size: 9pt}}
+</style></head><body><main><h1>Server health report</h1>
+""")
+        out.write(f"<p>Checks: {len(records)} &middot; Warnings: {warnings}</p>")
+        if records:
+            out.write('<section tabindex="0" aria-label="Check history"><table>'
+                      '<caption>Saved checks, newest first</caption><thead><tr>')
+            for heading in headings:
+                out.write(f'<th scope="col">{heading}</th>')
+            out.write("</tr></thead><tbody>")
+            for row in records:
+                out.write('<tr class="warning">' if row["overall_status"] == STATUS_WARNING else "<tr>")
+                cells = (row["timestamp"], row["hostname"], format_percent(row["cpu_usage"]),
+                         format_percent(row["memory_usage"]), format_percent(row["disk_usage"]),
+                         row["backup_status"], row["overall_status"], row["warning_details"] or "")
+                for value in cells:
+                    out.write(f"<td>{escape(str(value))}</td>")
+                out.write("</tr>")
+            out.write("</tbody></table></section>")
+        else:
+            out.write("<p>No matching checks.</p>")
+        out.write("</main></body></html>")
+
+
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
-    if not args.database.exists():
-        if args.summary:
-            print_summary([])
-        elif args.csv:
-            print_csv([])
-        elif args.json:
-            print("[]")
+    try:
+        if args.database.exists():
+            records = get_recent_checks(args.database, args.history,
+                                        warnings_only=args.warnings_only, hostname=args.hostname)
+        elif args.html or args.summary or args.csv or args.json:
+            records = []
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
-        return EXIT_OK
-    try:
-        records = get_recent_checks(args.database, args.history,
-                                    warnings_only=args.warnings_only, hostname=args.hostname)
+            return EXIT_OK
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json or args.csv else sys.stdout)
+              file=sys.stderr if args.json or args.csv or args.html else sys.stdout)
         return EXIT_ERROR
-    if args.summary:
+    if args.html:
+        try:
+            write_html_report(args.html, records)
+        except OSError as exc:
+            print(f"ERROR: Could not create report ({exc}).", file=sys.stderr)
+            return EXIT_ERROR
+    elif args.summary:
         print_summary(records)
     elif args.csv:
         print_csv(records)

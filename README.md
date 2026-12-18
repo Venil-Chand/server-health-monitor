@@ -159,6 +159,7 @@ python monitor.py
 | python monitor.py --history 10 --hostname web01 | Show the latest ten checks for the exact recorded hostname. Combine with --warnings-only or --json. |
 | python monitor.py --interval 60 --keep-last 1440 | Permanently delete older checks for the current hostname on each successful save, keeping the newest 1,440 by insertion order. Omit --keep-last to retain everything. Back up history first. |
 | python monitor.py --history 100 --summary | Show warning counts plus average and peak CPU, memory and disk usage. Missing readings are excluded. Add --hostname or --warnings-only to filter before taking the latest 100 checks. |
+| python monitor.py --history 100 --html report.html | Create a new offline HTML report with resource usage, backup status and warnings. Existing files are never replaced. Combine with --hostname or --warnings-only. Review hostnames and diagnostic details before sharing. |
 | python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
 | python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
