@@ -522,6 +522,26 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(row["hostname"], "' =1+1")
         self.assertEqual(row["warning_details"], record["warning_details"])
 
+    def test_interrupt_during_sampling_writes_no_partial_check(self):
+        db = self.tmp / "checks.db"
+        args = ["--database", str(db), "--interval", "2", "--json"]
+        with mock.patch.object(monitor, "collect_system_metrics", side_effect=KeyboardInterrupt), \
+                mock.patch.object(monitor.time, "sleep") as sleep:
+            self.assertEqual(self.run_main(args), (130, ""))
+        sleep.assert_not_called()
+        self.assertFalse(db.exists())
+
+    def test_interrupt_between_checks_keeps_one_committed_result(self):
+        db = self.tmp / "checks.db"
+        args = ["--database", str(db), "--interval", "2", "--json"]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics()) as collect, \
+                mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP), \
+                mock.patch.object(monitor.time, "sleep", side_effect=KeyboardInterrupt):
+            code, output = self.run_main(args)
+        self.assertEqual(code, 130)
+        collect.assert_called_once()
+        self.assertEqual([dict(json.loads(output), id=1)], monitor.get_recent_checks(db, 10))
+
     def test_repeat_preserves_warnings_and_stops_on_storage_errors(self):
         args = ["--disk-path", str(self.tmp), "--interval", "2", "--count", "2"]
         with mock.patch.object(monitor, "run_check", side_effect=[1, 0, 3]), \

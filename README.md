@@ -323,7 +323,7 @@ To see a disk warning without filling your disk, lower the threshold: `python mo
 
 ## Scheduling
 
-By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
+By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt (exit code 130). Completed checks remain saved. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
 
 ### Windows Task Scheduler (every 5 minutes)
 
