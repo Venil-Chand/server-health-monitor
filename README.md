@@ -157,6 +157,8 @@ python monitor.py
 | python monitor.py --history 5 --warnings-only | Show the five most recent warnings, skipping healthy checks. |
 | python monitor.py --json | Run and save one check, then print its JSON object. Warnings retain exit code 1. A save failure leaves stdout empty and reports the error on stderr. |
 | python monitor.py --history 10 --hostname web01 | Show the latest ten checks for the exact recorded hostname. Combine with --warnings-only or --json. |
+| python monitor.py --interval 60 --keep-last 1440 | Permanently delete older checks for the current hostname on each successful save, keeping the newest 1,440 by insertion order. Omit --keep-last to retain everything. Back up history first. |
+| python monitor.py --history 100 --summary | Show warning counts plus average and peak CPU, memory and disk usage. Missing readings are excluded. Add --hostname or --warnings-only to filter before taking the latest 100 checks. |
 | python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
 | python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
@@ -321,7 +323,7 @@ To see a disk warning without filling your disk, lower the threshold: `python mo
 
 ## Scheduling
 
-By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
+By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt (exit code 130). Completed checks remain saved. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
 
 ### Windows Task Scheduler (every 5 minutes)
 

@@ -293,6 +293,22 @@ class DatabaseTests(TempDirTestCase):
             "warning_details": warnings,
         }
 
+    def test_retention_only_prunes_the_current_host(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        for host in ("A", "B", "A", "B"):
+            monitor.save_health_check(db, dict(self.record(), hostname=host))
+        self.assertEqual(len(monitor.get_recent_checks(db, 10)), 4)
+        monitor.save_health_check(db, dict(self.record(), hostname="A"), keep_last=2)
+        self.assertEqual([r["id"] for r in monitor.get_recent_checks(db, 10)], [5, 4, 3, 2])
+        with self.assertRaises(ValueError):
+            monitor.save_health_check(db, self.record(), keep_last=0)
+
+    def test_retention_requires_positive_limit_and_live_mode(self):
+        for args in (["--keep-last", "0"], ["--keep-last", "1", "--history", "2"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(args)
+
     def test_history_reads_never_create_a_missing_database(self):
         db = self.tmp / "checks #1.db"
         with self.assertRaises(sqlite3.OperationalError):
@@ -465,6 +481,34 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertEqual(json.loads(output), [dict(record, id=1)])
 
+    def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        row = dict(DatabaseTests().record("WARNING"), hostname="web", disk_usage=None)
+        for cpu, memory in [(99, 99), (0, 20), (50, None)]:
+            monitor.save_health_check(db, dict(row, cpu_usage=cpu, memory_usage=memory))
+        monitor.save_health_check(db, dict(row, hostname="other"))
+        monitor.save_health_check(db, dict(row, overall_status="OK"))
+        code, text = self.run_main(["--database", str(db), "--history", "2", "--summary",
+                                    "--hostname", "web", "--warnings-only"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Checks: 2 | Warnings: 2", text)
+        self.assertIn("CPU: average 25.0%, peak 50.0% (2 readings)", text)
+        self.assertIn("Memory: average 20.0%, peak 20.0% (1 reading)", text)
+        self.assertIn("Disk: average N/A, peak N/A (0 readings)", text)
+
+    def test_empty_summary_is_read_only(self):
+        db = self.tmp / "missing.db"
+        code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Checks: 0 | Warnings: 0", text)
+        self.assertFalse(db.exists())
+
+    def test_summary_requires_history_and_excludes_exports(self):
+        for extra in ([], ["--history", "1", "--csv"], ["--history", "1", "--json"]):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--summary", *extra])
+
     def test_csv_history_quotes_multiline_details_and_protects_formula_cells(self):
         db = self.tmp / "csv.db"
         args = ["--history", "5", "--database", str(db), "--csv"]
@@ -477,6 +521,26 @@ class CommandLineTests(TempDirTestCase):
         row, = csv.DictReader(io.StringIO(output))
         self.assertEqual(row["hostname"], "' =1+1")
         self.assertEqual(row["warning_details"], record["warning_details"])
+
+    def test_interrupt_during_sampling_writes_no_partial_check(self):
+        db = self.tmp / "checks.db"
+        args = ["--database", str(db), "--interval", "2", "--json"]
+        with mock.patch.object(monitor, "collect_system_metrics", side_effect=KeyboardInterrupt), \
+                mock.patch.object(monitor.time, "sleep") as sleep:
+            self.assertEqual(self.run_main(args), (130, ""))
+        sleep.assert_not_called()
+        self.assertFalse(db.exists())
+
+    def test_interrupt_between_checks_keeps_one_committed_result(self):
+        db = self.tmp / "checks.db"
+        args = ["--database", str(db), "--interval", "2", "--json"]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics()) as collect, \
+                mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP), \
+                mock.patch.object(monitor.time, "sleep", side_effect=KeyboardInterrupt):
+            code, output = self.run_main(args)
+        self.assertEqual(code, 130)
+        collect.assert_called_once()
+        self.assertEqual([dict(json.loads(output), id=1)], monitor.get_recent_checks(db, 10))
 
     def test_repeat_preserves_warnings_and_stops_on_storage_errors(self):
         args = ["--disk-path", str(self.tmp), "--interval", "2", "--count", "2"]

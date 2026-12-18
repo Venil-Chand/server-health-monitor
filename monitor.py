@@ -332,8 +332,11 @@ def init_database(db_path: Path) -> None:
             conn.execute(CREATE_TABLE_SQL)
 
 
-def save_health_check(db_path: Path, record: dict[str, Any]) -> int:
+def save_health_check(db_path: Path, record: dict[str, Any], *,
+                      keep_last: Optional[int] = None) -> int:
     """Insert one monitoring record and return its new row id."""
+    if keep_last is not None and (type(keep_last) is not int or keep_last < 1):
+        raise ValueError("keep_last must be a positive integer")
     with closing(sqlite3.connect(db_path)) as conn:
         with conn:
             cursor = conn.execute(
@@ -354,6 +357,15 @@ def save_health_check(db_path: Path, record: dict[str, Any]) -> int:
                     record["warning_details"],
                 ),
             )
+            if keep_last is not None:
+                # Prune this host in the same transaction as the insert.
+                conn.execute("""
+                    DELETE FROM health_checks
+                    WHERE hostname = ? AND id < (
+                        SELECT id FROM health_checks WHERE hostname = ?
+                        ORDER BY id DESC LIMIT 1 OFFSET ?
+                    )
+                """, (record["hostname"], record["hostname"], keep_last - 1))
             return int(cursor.lastrowid)
 
 
@@ -422,6 +434,18 @@ def print_dashboard(
         for warning in warnings:
             print(f"WARNING: {warning}")
     print(SEPARATOR)
+
+
+def print_summary(records: list[dict[str, Any]]) -> None:
+    """Report the filtered sample without treating missing readings as zero."""
+    warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
+    print(f"Checks: {len(records)} | Warnings: {warnings}")
+    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
+        values = [row[key] for row in records if row[key] is not None]
+        average = sum(values) / len(values) if values else None
+        peak = max(values, default=None)
+        print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
+              f"({len(values)} {'reading' if len(values) == 1 else 'readings'})")
 
 
 def print_history(records: list[dict[str, Any]]) -> None:
@@ -520,6 +544,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--keep-last", type=_bounded_number(int, 1, 1000000, "--keep-last"),
+                        help="delete older checks for this host after saving the newest N")
     parser.add_argument("--interval", type=_bounded_number(float, 0.1, 86400, "--interval"),
                         help="seconds to wait between completed checks")
     parser.add_argument("--count", type=_bounded_number(int, 1, 1000000, "--count"),
@@ -555,16 +581,22 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--summary", action="store_true",
+                        help="show averages, peaks and warning counts for selected history")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
     output.add_argument("--json", action="store_true",
                         help="print a live check as a JSON object or history as a JSON array")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.keep_last is not None and args.history is not None:
+        parser.error("--keep-last cannot be used with --history")
     if args.count is not None and args.interval is None:
         parser.error("--count requires --interval")
     if args.interval is not None and args.history is not None:
         parser.error("--interval cannot be used with --history")
+    if args.summary and args.history is None:
+        parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
     if args.hostname is not None and args.history is None:
@@ -613,7 +645,7 @@ def run_check(args: argparse.Namespace) -> int:
     }
     try:
         init_database(args.database)
-        save_health_check(args.database, record)
+        save_health_check(args.database, record, keep_last=args.keep_last)
     except (sqlite3.Error, OSError) as exc:
         # A failure of the monitoring tool itself, not of the monitored system.
         logger.error("Could not save monitoring record to %s: %s", args.database, exc)
@@ -648,7 +680,9 @@ def print_csv(records):
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     if not args.database.exists():
-        if args.csv:
+        if args.summary:
+            print_summary([])
+        elif args.csv:
             print_csv([])
         elif args.json:
             print("[]")
@@ -663,7 +697,9 @@ def show_history(args: argparse.Namespace) -> int:
         print(f"ERROR: Could not read monitoring history ({exc}).",
               file=sys.stderr if args.json or args.csv else sys.stdout)
         return EXIT_ERROR
-    if args.csv:
+    if args.summary:
+        print_summary(records)
+    elif args.csv:
         print_csv(records)
     elif args.json:
         print(json.dumps(records))
