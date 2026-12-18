@@ -8,6 +8,7 @@ backup.log and system_health.db are never touched. System metrics are
 mocked so results do not depend on the computer running the tests.
 """
 
+import socket
 import sqlite3
 import json
 import csv
@@ -568,6 +569,64 @@ class CommandLineTests(TempDirTestCase):
         row, = csv.DictReader(io.StringIO(output))
         self.assertEqual(row["hostname"], "' =1+1")
         self.assertEqual(row["warning_details"], record["warning_details"])
+
+    def run_service(self, extra):
+        args = ["--database", str(self.tmp / "service.db"), "--disk-path", str(self.tmp)]
+        with mock.patch.object(monitor, "collect_system_metrics", return_value=make_metrics()), \
+                mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP):
+            return self.run_main(args + extra)
+
+    def test_tcp_connects_and_closes_without_sending_data(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(3)
+            port = listener.getsockname()[1]
+            code, output = self.run_service(["--tcp", "127.0.0.1", str(port), "--json"])
+            self.assertEqual(code, monitor.EXIT_OK)
+            self.assertEqual(json.loads(output)["tcp"],
+                             {"address": "127.0.0.1", "port": port, "status": "connected"})
+            client, _ = listener.accept()
+            with client:
+                client.settimeout(3)
+                self.assertEqual(client.recv(1), b"")
+
+    def test_tcp_timeout_is_a_persisted_warning(self):
+        with mock.patch.object(socket, "create_connection", side_effect=TimeoutError) as connect:
+            code, output = self.run_service(["--tcp", "::1", "8080", "--tcp-timeout", "0.5", "--json"])
+        connect.assert_called_once_with(("::1", 8080), timeout=0.5)
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(json.loads(output)["tcp"]["status"], "timed out")
+        saved = monitor.get_recent_checks(self.tmp / "service.db", 1, warnings_only=True)
+        self.assertEqual(saved[0]["warning_details"], "TCP service [::1]:8080: timed out.")
+
+    def test_tcp_failure_does_not_stop_repeated_checks(self):
+        with mock.patch.object(socket, "create_connection",
+                               side_effect=[ConnectionRefusedError, OSError]) as connect, \
+                mock.patch.object(monitor.time, "sleep"):
+            code, output = self.run_service(["--tcp", "127.0.0.1", "80", "--interval", "1", "--count", "2"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(connect.call_count, 2)
+        connect.assert_called_with(("127.0.0.1", 80), timeout=2.0)
+        self.assertIn("connection refused", output)
+        self.assertIn("unreachable", output)
+
+    def test_tcp_default_is_disabled(self):
+        with mock.patch.object(socket, "create_connection") as connect:
+            code, output = self.run_service(["--json"])
+        connect.assert_not_called()
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertNotIn("tcp", json.loads(output))
+
+    def test_invalid_service_arguments(self):
+        valid = ["--tcp", "127.0.0.1", "80"]
+        invalid = [["--tcp", "bad", "80"], ["--tcp", "::", "80"], ["--tcp-timeout", "2"],
+                   valid + ["--history", "1"]]
+        invalid.extend([*valid[:2], port] for port in ("0", "65536", "bad"))
+        invalid.extend(valid + ["--tcp-timeout", value] for value in ("0", "nan", "31"))
+        for args in invalid:
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(args)
 
     def test_interrupt_during_sampling_writes_no_partial_check(self):
         db = self.tmp / "checks.db"

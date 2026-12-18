@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import sys
 from contextlib import closing
+from ipaddress import ip_address
 from html import escape
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -545,6 +546,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "-v", "--verbose", action="store_true", help="show diagnostic log messages"
     )
+    parser.add_argument("--tcp", nargs=2, metavar=("IP", "PORT"),
+                        help="check one service by IPv4 or IPv6 address on each live check")
+    parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
+                        help="TCP connection timeout in seconds (default: 2)")
     parser.add_argument("--keep-last", type=_bounded_number(int, 1, 1000000, "--keep-last"),
                         help="delete older checks for this host after saving the newest N")
     parser.add_argument("--interval", type=_bounded_number(float, 0.1, 86400, "--interval"),
@@ -592,6 +597,23 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.tcp is not None:
+        if args.history is not None:
+            parser.error("--tcp cannot be used with --history")
+        host, port = args.tcp
+        try:
+            address = ip_address(host)
+        except ValueError:
+            parser.error("--tcp requires a numeric IPv4 or IPv6 address")
+        if "%" in host or address.is_unspecified or address.is_multicast:
+            parser.error("--tcp requires an unscoped unicast address")
+        try:
+            number = _bounded_number(int, 1, 65535, "PORT")(port)
+        except argparse.ArgumentTypeError as exc:
+            parser.error(str(exc))
+        args.tcp = (str(address), number)
+    elif args.tcp_timeout is not None:
+        parser.error("--tcp-timeout requires --tcp")
     if args.keep_last is not None and args.history is not None:
         parser.error("--keep-last cannot be used with --history")
     if args.count is not None and args.interval is None:
@@ -620,6 +642,19 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 # 9. Program control
 # ---------------------------------------------------------------------------
 
+def check_tcp(endpoint: tuple[str, int], timeout: float) -> str:
+    """Attempt one connection without sending application data."""
+    try:
+        with socket.create_connection(endpoint, timeout=timeout):
+            return "connected"
+    except TimeoutError:
+        return "timed out"
+    except ConnectionRefusedError:
+        return "connection refused"
+    except OSError:
+        return "unreachable"
+
+
 def run_check(args: argparse.Namespace) -> int:
     """Run one complete monitoring cycle and return the process exit code."""
     metrics = collect_system_metrics(args.disk_path, args.cpu_interval)
@@ -634,12 +669,20 @@ def run_check(args: argparse.Namespace) -> int:
     # Collection errors carry technical detail, so they are appended as
     # extra diagnostic warnings (the plain-English warning already exists).
     warnings.extend(f"Diagnostic: {error}" for error in metrics["errors"])
+    if args.tcp is not None:
+        host, port = args.tcp
+        endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        result = check_tcp(args.tcp, args.tcp_timeout or 2.0)
+        if result != "connected":
+            warnings.append(f"TCP service {endpoint}: {result}.")
     # Re-derive the overall status so that ANY warning shown on screen is
     # also reflected in the saved status and the exit code.
     overall = STATUS_WARNING if warnings else STATUS_OK
 
     if not args.json:
         print_dashboard(metrics, backup, overall, warnings)
+        if args.tcp is not None and result == "connected":
+            print(f"TCP service {endpoint}: {result}")
 
     record = {
         "timestamp": metrics["timestamp"].isoformat(timespec="seconds"),
@@ -663,6 +706,8 @@ def run_check(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     if args.json:
+        if args.tcp is not None:
+            record["tcp"] = {"address": host, "port": port, "status": result}
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")

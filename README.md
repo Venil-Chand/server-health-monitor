@@ -160,6 +160,7 @@ python monitor.py
 | python monitor.py --interval 60 --keep-last 1440 | Permanently delete older checks for the current hostname on each successful save, keeping the newest 1,440 by insertion order. Omit --keep-last to retain everything. Back up history first. |
 | python monitor.py --history 100 --summary | Show warning counts plus average and peak CPU, memory and disk usage. Missing readings are excluded. Add --hostname or --warnings-only to filter before taking the latest 100 checks. |
 | python monitor.py --history 100 --html report.html | Create a new offline HTML report with resource usage, backup status and warnings. Existing files are never replaced. Combine with --hostname or --warnings-only. Review hostnames and diagnostic details before sharing. |
+| python monitor.py --tcp 127.0.0.1 8080 --tcp-timeout 2 | Check one service you administer on each live sample. Supply a numeric IPv4 or unscoped IPv6 address and port 1-65535. Timeout is 0.1-30 seconds (default 2). |
 | python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
 | python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
@@ -323,6 +324,8 @@ mv backup.log.bak backup.log
 To see a disk warning without filling your disk, lower the threshold: `python monitor.py --disk-threshold 10`.
 
 ## Scheduling
+
+TCP monitoring is off by default. A connection only confirms that a listener accepted TCP, without testing application responses or TLS. Live JSON includes a `tcp` object when enabled. Connection failures generate a warning (exit 1) and save the endpoint and reason in history. Successful TCP details are live only. Review addresses before sharing exports.
 
 By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt (exit code 130). Completed checks remain saved. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
 
