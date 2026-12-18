@@ -293,6 +293,22 @@ class DatabaseTests(TempDirTestCase):
             "warning_details": warnings,
         }
 
+    def test_retention_only_prunes_the_current_host(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        for host in ("A", "B", "A", "B"):
+            monitor.save_health_check(db, dict(self.record(), hostname=host))
+        self.assertEqual(len(monitor.get_recent_checks(db, 10)), 4)
+        monitor.save_health_check(db, dict(self.record(), hostname="A"), keep_last=2)
+        self.assertEqual([r["id"] for r in monitor.get_recent_checks(db, 10)], [5, 4, 3, 2])
+        with self.assertRaises(ValueError):
+            monitor.save_health_check(db, self.record(), keep_last=0)
+
+    def test_retention_requires_positive_limit_and_live_mode(self):
+        for args in (["--keep-last", "0"], ["--keep-last", "1", "--history", "2"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(args)
+
     def test_history_reads_never_create_a_missing_database(self):
         db = self.tmp / "checks #1.db"
         with self.assertRaises(sqlite3.OperationalError):

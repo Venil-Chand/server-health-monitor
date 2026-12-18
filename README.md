@@ -157,6 +157,7 @@ python monitor.py
 | python monitor.py --history 5 --warnings-only | Show the five most recent warnings, skipping healthy checks. |
 | python monitor.py --json | Run and save one check, then print its JSON object. Warnings retain exit code 1. A save failure leaves stdout empty and reports the error on stderr. |
 | python monitor.py --history 10 --hostname web01 | Show the latest ten checks for the exact recorded hostname. Combine with --warnings-only or --json. |
+| python monitor.py --interval 60 --keep-last 1440 | Permanently delete older checks for the current hostname on each successful save, keeping the newest 1,440 by insertion order. Omit --keep-last to retain everything. Back up history first. |
 | python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
 | python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
