@@ -71,6 +71,13 @@ class TempDirTestCase(unittest.TestCase):
 
 class BackupLogTests(TempDirTestCase):
 
+    def test_multiblock_entry_after_invalid_bytes_with_long_blank_tail(self):
+        entry = "2026-12-19 08:00:00 SUCCESS " + "caf\u00e9" * 400
+        path = self.write_log(b"\xff\r" + entry.encode() + b"\r\n" + b" \t\r\n" * 3000, "wb")
+        for size in (1, 7, 4096):
+            with self.subTest(size=size):
+                self.assertEqual(monitor.read_last_non_empty_line(path, size), entry)
+
     def test_unicode_whitespace_does_not_hide_the_last_backup(self):
         entry = "2026-10-11 23:00:00 SUCCESS Daily backup"
         path = self.write_log(entry + "\r\n\u00a0\u3000\r\n")

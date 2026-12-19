@@ -160,17 +160,19 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()
-        buffer = b""
+        fragments = []
         while position > 0:
             read_size = min(block_size, position)
             position -= read_size
             handle.seek(position)
-            buffer = handle.read(read_size) + buffer
-            lines = buffer.splitlines()
-            # Unless we have reached the start of the file, the first line
-            # in the buffer may be only the tail end of a longer line.
-            complete_lines = lines if position == 0 else lines[1:]
-            for line in reversed(complete_lines):
+            # CRLF becomes two separators, which is harmless for a nonblank search.
+            lines = handle.read(read_size).replace(b"\r", b"\n").split(b"\n")
+            for index in range(len(lines) - 1, -1, -1):
+                fragments.append(lines[index])
+                if index == 0 and position:
+                    break  # Only this unfinished line crosses into the preceding block.
+                line = b"".join(reversed(fragments))
+                fragments.clear()
                 if line.strip():
                     text = line.decode("utf-8").lstrip("\ufeff").strip()
                     if text:
