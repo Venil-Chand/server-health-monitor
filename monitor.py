@@ -160,17 +160,19 @@ def read_last_non_empty_line(path: Path, block_size: int = 4096) -> Optional[str
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()
-        buffer = b""
+        fragments = []
         while position > 0:
             read_size = min(block_size, position)
             position -= read_size
             handle.seek(position)
-            buffer = handle.read(read_size) + buffer
-            lines = buffer.splitlines()
-            # Unless we have reached the start of the file, the first line
-            # in the buffer may be only the tail end of a longer line.
-            complete_lines = lines if position == 0 else lines[1:]
-            for line in reversed(complete_lines):
+            # CRLF becomes two separators, which is harmless for a nonblank search.
+            lines = handle.read(read_size).replace(b"\r", b"\n").split(b"\n")
+            for index in range(len(lines) - 1, -1, -1):
+                fragments.append(lines[index])
+                if index == 0 and position:
+                    break  # Only this unfinished line crosses into the preceding block.
+                line = b"".join(reversed(fragments))
+                fragments.clear()
                 if line.strip():
                     text = line.decode("utf-8").lstrip("\ufeff").strip()
                     if text:
@@ -187,16 +189,16 @@ def parse_backup_line(line: str) -> tuple[str, Optional[datetime], str]:
     """
     parts = line.split(maxsplit=3)
     if len(parts) < 3:
-        return BACKUP_UNKNOWN, None, f"Malformed log entry: {line!r}"
+        return BACKUP_UNKNOWN, None, "Malformed log entry"
 
     try:
         timestamp = datetime.strptime(f"{parts[0]} {parts[1]}", LOG_TIMESTAMP_FORMAT)
     except ValueError:
-        return BACKUP_UNKNOWN, None, f"Invalid timestamp in log entry: {line!r}"
+        return BACKUP_UNKNOWN, None, "Invalid timestamp in log entry"
 
     status = parts[2]
     if status not in RECOGNISED_LOG_STATUSES:
-        return BACKUP_UNKNOWN, timestamp, f"Unrecognised status {status!r} in log entry"
+        return BACKUP_UNKNOWN, timestamp, "Unrecognised status in log entry"
 
     message = parts[3] if len(parts) > 3 else ""
     return status, timestamp, message
@@ -372,7 +374,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
 
 
 def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
-                      hostname: Optional[str] = None) -> list[dict[str, Any]]:
+                      hostname: Optional[str] = None,
+                      backup_status: Optional[str] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
     uri = db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -383,6 +386,9 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if warnings_only:
             conditions.append("overall_status = ?")
             parameters.append(STATUS_WARNING)
+        if backup_status is not None:
+            conditions.append("backup_status = ?")
+            parameters.append(backup_status)
         if hostname is not None:
             conditions.append("hostname = ?")
             parameters.append(hostname)
@@ -583,6 +589,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 defaults[key] = str(config.config.absolute().parent / value)
         parser.set_defaults(**defaults)
 
+    parser.add_argument("--backup-status", type=str.upper,
+                        choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
+                                 BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
+                        help="with --history, select a saved backup status before limiting rows")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
@@ -629,6 +639,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
+    if args.backup_status is not None and args.history is None:
+        parser.error("--backup-status requires --history")
     if args.hostname is not None and args.history is None:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
@@ -780,7 +792,8 @@ def show_history(args: argparse.Namespace) -> int:
     try:
         if args.database.exists():
             records = get_recent_checks(args.database, args.history,
-                                        warnings_only=args.warnings_only, hostname=args.hostname)
+                                        warnings_only=args.warnings_only, hostname=args.hostname,
+                                        backup_status=args.backup_status)
         elif args.html or args.summary or args.csv or args.json:
             records = []
         else:

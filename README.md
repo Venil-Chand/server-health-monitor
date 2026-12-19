@@ -51,6 +51,7 @@ This tool answers both questions for the machine it runs on, prints a clear repo
 - Configurable disk path with a sensible default (`C:\` on Windows, `/` on Linux)
 - Backup log parsing that reads the status as a separate field, never as a loose substring
 - Efficient log reading: the file is read backwards in small blocks, so large logs are not loaded into memory
+- Parser warnings describe malformed entries without copying raw input into history. Valid failure messages may still include operational details.
 - Clear handling of missing, empty, unreadable and malformed logs
 - Configurable warning thresholds using a strict *greater-than* comparison
 - Optional stale-backup detection (`--max-backup-age-hours`)
@@ -161,6 +162,7 @@ python monitor.py
 | python monitor.py --history 100 --summary | Show warning counts plus average and peak CPU, memory and disk usage. Missing readings are excluded. Add --hostname or --warnings-only to filter before taking the latest 100 checks. |
 | python monitor.py --history 100 --html report.html | Create a new offline HTML report with resource usage, backup status and warnings. Existing files are never replaced. Combine with --hostname or --warnings-only. Review hostnames and diagnostic details before sharing. |
 | python monitor.py --tcp 127.0.0.1 8080 --tcp-timeout 2 | Check one service you administer on each live sample. Supply a numeric IPv4 or unscoped IPv6 address and port 1-65535. Timeout is 0.1-30 seconds (default 2). |
+| python monitor.py --history 10 --backup-status FAILED | Find the latest ten checks reporting failed backups. Combine with hostname, warning and export options. Status names are case-insensitive. |
 | python monitor.py --history 100 --csv > checks.csv | Export the latest checks with a header and spreadsheet formula protection. |
 | python monitor.py --config settings.json | Load JSON defaults. CLI values take precedence. Resolve paths relative to the JSON file. |
 | python monitor.py --history 10 --json | Print a JSON array, newest first. Combine with --warnings-only to export warnings. |
