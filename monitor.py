@@ -189,16 +189,16 @@ def parse_backup_line(line: str) -> tuple[str, Optional[datetime], str]:
     """
     parts = line.split(maxsplit=3)
     if len(parts) < 3:
-        return BACKUP_UNKNOWN, None, f"Malformed log entry: {line!r}"
+        return BACKUP_UNKNOWN, None, "Malformed log entry"
 
     try:
         timestamp = datetime.strptime(f"{parts[0]} {parts[1]}", LOG_TIMESTAMP_FORMAT)
     except ValueError:
-        return BACKUP_UNKNOWN, None, f"Invalid timestamp in log entry: {line!r}"
+        return BACKUP_UNKNOWN, None, "Invalid timestamp in log entry"
 
     status = parts[2]
     if status not in RECOGNISED_LOG_STATUSES:
-        return BACKUP_UNKNOWN, timestamp, f"Unrecognised status {status!r} in log entry"
+        return BACKUP_UNKNOWN, timestamp, "Unrecognised status in log entry"
 
     message = parts[3] if len(parts) > 3 else ""
     return status, timestamp, message

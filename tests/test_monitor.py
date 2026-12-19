@@ -118,6 +118,16 @@ class BackupLogTests(TempDirTestCase):
         path = self.write_log("\n   \n\t\n")
         self.assertEqual(monitor.check_backup_log(path)["status"], "LOG_EMPTY")
 
+    def test_malformed_input_is_not_copied_to_warnings(self):
+        for line in ("private-marker", "bad date FAILED private-marker",
+                     "2026-12-19 08:00:00 private-marker"):
+            with self.subTest(line=line):
+                backup = monitor.check_backup_log(self.write_log(line))
+                status, warnings = monitor.evaluate_health(make_metrics(), backup)
+                self.assertEqual(status, monitor.STATUS_WARNING)
+                self.assertIn("UNKNOWN", warnings[0])
+                self.assertNotIn("private-marker", warnings[0])
+
     def test_malformed_entry_is_unknown(self):
         path = self.write_log("this is not a log entry\n")
         self.assertEqual(monitor.check_backup_log(path)["status"], "UNKNOWN")

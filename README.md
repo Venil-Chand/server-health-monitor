@@ -51,6 +51,7 @@ This tool answers both questions for the machine it runs on, prints a clear repo
 - Configurable disk path with a sensible default (`C:\` on Windows, `/` on Linux)
 - Backup log parsing that reads the status as a separate field, never as a loose substring
 - Efficient log reading: the file is read backwards in small blocks, so large logs are not loaded into memory
+- Parser warnings describe malformed entries without copying raw input into history. Valid failure messages may still include operational details.
 - Clear handling of missing, empty, unreadable and malformed logs
 - Configurable warning thresholds using a strict *greater-than* comparison
 - Optional stale-backup detection (`--max-backup-age-hours`)
