@@ -546,6 +546,25 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(self.run_main(args), (monitor.EXIT_ERROR, ""))
         self.assertFalse(report.exists())
 
+    def test_history_filters_backup_status_before_limit(self):
+        db = self.tmp / "history.db"
+        monitor.init_database(db)
+        row = dict(DatabaseTests().record("WARNING"), hostname="web", backup_status="FAILED")
+        monitor.save_health_check(db, row)
+        monitor.save_health_check(db, dict(row, hostname="other"))
+        monitor.save_health_check(db, dict(row, backup_status="SUCCESS"))
+        args = ["--database", str(db), "--history", "1", "--backup-status", "failed",
+                "--hostname", "web", "--warnings-only"]
+        code, output = self.run_main(args + ["--json"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertEqual(json.loads(output), [dict(row, id=1)])
+        self.assertIn("Checks: 1", self.run_main(args + ["--summary"])[1])
+
+    def test_backup_filter_requires_history_and_a_known_status(self):
+        for args in (["--backup-status", "FAILED"], ["--history", "1", "--backup-status", "OK"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(args)
+
     def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
         db = self.tmp / "checks.db"
         monitor.init_database(db)

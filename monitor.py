@@ -374,7 +374,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
 
 
 def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
-                      hostname: Optional[str] = None) -> list[dict[str, Any]]:
+                      hostname: Optional[str] = None,
+                      backup_status: Optional[str] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
     uri = db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -385,6 +386,9 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if warnings_only:
             conditions.append("overall_status = ?")
             parameters.append(STATUS_WARNING)
+        if backup_status is not None:
+            conditions.append("backup_status = ?")
+            parameters.append(backup_status)
         if hostname is not None:
             conditions.append("hostname = ?")
             parameters.append(hostname)
@@ -585,6 +589,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 defaults[key] = str(config.config.absolute().parent / value)
         parser.set_defaults(**defaults)
 
+    parser.add_argument("--backup-status", type=str.upper,
+                        choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
+                                 BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
+                        help="with --history, select a saved backup status before limiting rows")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
@@ -631,6 +639,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
+    if args.backup_status is not None and args.history is None:
+        parser.error("--backup-status requires --history")
     if args.hostname is not None and args.history is None:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
@@ -782,7 +792,8 @@ def show_history(args: argparse.Namespace) -> int:
     try:
         if args.database.exists():
             records = get_recent_checks(args.database, args.history,
-                                        warnings_only=args.warnings_only, hostname=args.hostname)
+                                        warnings_only=args.warnings_only, hostname=args.hostname,
+                                        backup_status=args.backup_status)
         elif args.html or args.summary or args.csv or args.json:
             records = []
         else:
