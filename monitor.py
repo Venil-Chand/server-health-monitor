@@ -32,7 +32,7 @@ import sys
 from contextlib import closing
 from ipaddress import ip_address
 from html import escape
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -375,7 +375,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
 
 def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
                       hostname: Optional[str] = None,
-                      backup_status: Optional[str] = None) -> list[dict[str, Any]]:
+                      backup_status: Optional[str] = None,
+                      since: Optional[date] = None, until: Optional[date] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
     uri = db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -392,6 +393,12 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if hostname is not None:
             conditions.append("hostname = ?")
             parameters.append(hostname)
+        if since is not None:
+            conditions.append("date(timestamp) >= ?")
+            parameters.append(since.isoformat())
+        if until is not None:
+            conditions.append("date(timestamp) <= ?")
+            parameters.append(until.isoformat())
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
@@ -499,6 +506,16 @@ def _bounded_number(kind: type, minimum: float, maximum: float, name: str):
     return convert
 
 
+def _history_date(text: str) -> date:
+    try:
+        day = date.fromisoformat(text)
+        if day.isoformat() == text:
+            return day
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected a valid date in YYYY-MM-DD format")
+
+
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -589,6 +606,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 defaults[key] = str(config.config.absolute().parent / value)
         parser.set_defaults(**defaults)
 
+    parser.add_argument("--since", type=_history_date, metavar="YYYY-MM-DD",
+                        help="include history starting on this UTC date")
+    parser.add_argument("--until", type=_history_date, metavar="YYYY-MM-DD",
+                        help="include history through this UTC date")
     parser.add_argument("--backup-status", type=str.upper,
                         choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
                                  BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
@@ -639,6 +660,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
+    if (args.since or args.until) and args.history is None:
+        parser.error("--since and --until require --history")
+    if args.since and args.until and args.since > args.until:
+        parser.error("--since must not be later than --until")
     if args.backup_status is not None and args.history is None:
         parser.error("--backup-status requires --history")
     if args.hostname is not None and args.history is None:
@@ -793,7 +818,8 @@ def show_history(args: argparse.Namespace) -> int:
         if args.database.exists():
             records = get_recent_checks(args.database, args.history,
                                         warnings_only=args.warnings_only, hostname=args.hostname,
-                                        backup_status=args.backup_status)
+                                        backup_status=args.backup_status,
+                                        since=args.since, until=args.until)
         elif args.html or args.summary or args.csv or args.json:
             records = []
         else:

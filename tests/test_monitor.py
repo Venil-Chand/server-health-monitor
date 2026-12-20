@@ -565,6 +565,23 @@ class CommandLineTests(TempDirTestCase):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 monitor.parse_arguments(args)
 
+    def test_utc_date_range_filters_before_limit(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        for stamp in ("2024-02-28T23:59:59Z", "2024-02-29T00:00:00Z",
+                      "2024-03-01T00:59:59+01:00", "2024-03-01T00:00:00Z"):
+            monitor.save_health_check(db, dict(DatabaseTests().record(), timestamp=stamp))
+        args = ["--database", str(db), "--history", "2", "--json",
+                "--since", "2024-02-29", "--until", "2024-02-29"]
+        self.assertEqual([r["id"] for r in json.loads(self.run_main(args)[1])], [3, 2])
+        self.assertEqual([r["id"] for r in json.loads(self.run_main(args[:-2])[1])], [4, 3])
+
+    def test_invalid_history_ranges(self):
+        for args in (["--since", "2024-01-01"], ["--history", "2", "--until", "2025-02-29"],
+                     ["--history", "2", "--since", "2024-02-01", "--until", "2024-01-01"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(args)
+
     def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
         db = self.tmp / "checks.db"
         monitor.init_database(db)
