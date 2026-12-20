@@ -451,6 +451,25 @@ def print_dashboard(
     print(SEPARATOR)
 
 
+def print_trend(records: list[dict[str, Any]], size: int) -> None:
+    """Compare adjacent groups of saved checks in newest-first insertion order."""
+    if len(records) < 2 * size:
+        print(f"Need {2 * size} matching checks for comparison. Found {len(records)}.")
+        return
+    print(f"Previous {size} vs latest {size} checks (average usage)")
+    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
+        means = []
+        counts = []
+        for window in (records[size:], records[:size]):
+            values = [row[key] for row in window if row[key] is not None]
+            counts.append(len(values))
+            means.append(sum(values) / len(values) if values else None)
+        before, after = means
+        change = "N/A" if None in means else f"{after - before:+.1f} percentage points"
+        print(f"{label}: {format_percent(before)} -> {format_percent(after)} "
+              f"({change}, readings {counts[0]} -> {counts[1]})")
+
+
 def print_summary(records: list[dict[str, Any]]) -> None:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -620,6 +639,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--html", type=Path, metavar="REPORT.html",
                         help="write history to a new standalone HTML report")
+    output.add_argument("--trend", action="store_true",
+                        help="compare the latest N matching checks with the preceding N")
     output.add_argument("--summary", action="store_true",
                         help="show averages, peaks and warning counts for selected history")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
@@ -656,6 +677,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error("--html requires --history")
         if args.html.suffix.lower() != ".html" or args.html.resolve() == args.database.resolve():
             parser.error("--html requires a separate .html file")
+    if args.trend and args.history is None:
+        parser.error("--trend requires --history")
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
@@ -816,11 +839,12 @@ def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     try:
         if args.database.exists():
-            records = get_recent_checks(args.database, args.history,
+            limit = args.history * 2 if args.trend else args.history
+            records = get_recent_checks(args.database, limit,
                                         warnings_only=args.warnings_only, hostname=args.hostname,
                                         backup_status=args.backup_status,
                                         since=args.since, until=args.until)
-        elif args.html or args.summary or args.csv or args.json:
+        elif args.trend or args.html or args.summary or args.csv or args.json:
             records = []
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
@@ -836,6 +860,8 @@ def show_history(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"ERROR: Could not create report ({exc}).", file=sys.stderr)
             return EXIT_ERROR
+    elif args.trend:
+        print_trend(records, args.history)
     elif args.summary:
         print_summary(records)
     elif args.csv:
