@@ -32,7 +32,7 @@ import sys
 from contextlib import closing
 from ipaddress import ip_address
 from html import escape
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -375,7 +375,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
 
 def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
                       hostname: Optional[str] = None,
-                      backup_status: Optional[str] = None) -> list[dict[str, Any]]:
+                      backup_status: Optional[str] = None,
+                      since: Optional[date] = None, until: Optional[date] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
     uri = db_path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -392,6 +393,12 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if hostname is not None:
             conditions.append("hostname = ?")
             parameters.append(hostname)
+        if since is not None:
+            conditions.append("date(timestamp) >= ?")
+            parameters.append(since.isoformat())
+        if until is not None:
+            conditions.append("date(timestamp) <= ?")
+            parameters.append(until.isoformat())
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
@@ -442,6 +449,25 @@ def print_dashboard(
         for warning in warnings:
             print(f"WARNING: {warning}")
     print(SEPARATOR)
+
+
+def print_trend(records: list[dict[str, Any]], size: int) -> None:
+    """Compare adjacent groups of saved checks in newest-first insertion order."""
+    if len(records) < 2 * size:
+        print(f"Need {2 * size} matching checks for comparison. Found {len(records)}.")
+        return
+    print(f"Previous {size} vs latest {size} checks (average usage)")
+    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
+        means = []
+        counts = []
+        for window in (records[size:], records[:size]):
+            values = [row[key] for row in window if row[key] is not None]
+            counts.append(len(values))
+            means.append(sum(values) / len(values) if values else None)
+        before, after = means
+        change = "N/A" if None in means else f"{after - before:+.1f} percentage points"
+        print(f"{label}: {format_percent(before)} -> {format_percent(after)} "
+              f"({change}, readings {counts[0]} -> {counts[1]})")
 
 
 def print_summary(records: list[dict[str, Any]]) -> None:
@@ -497,6 +523,16 @@ def _bounded_number(kind: type, minimum: float, maximum: float, name: str):
             )
         return value
     return convert
+
+
+def _history_date(text: str) -> date:
+    try:
+        day = date.fromisoformat(text)
+        if day.isoformat() == text:
+            return day
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected a valid date in YYYY-MM-DD format")
 
 
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -589,6 +625,10 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 defaults[key] = str(config.config.absolute().parent / value)
         parser.set_defaults(**defaults)
 
+    parser.add_argument("--since", type=_history_date, metavar="YYYY-MM-DD",
+                        help="include history starting on this UTC date")
+    parser.add_argument("--until", type=_history_date, metavar="YYYY-MM-DD",
+                        help="include history through this UTC date")
     parser.add_argument("--backup-status", type=str.upper,
                         choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
                                  BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
@@ -599,6 +639,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--html", type=Path, metavar="REPORT.html",
                         help="write history to a new standalone HTML report")
+    output.add_argument("--trend", action="store_true",
+                        help="compare the latest N matching checks with the preceding N")
     output.add_argument("--summary", action="store_true",
                         help="show averages, peaks and warning counts for selected history")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
@@ -635,10 +677,16 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error("--html requires --history")
         if args.html.suffix.lower() != ".html" or args.html.resolve() == args.database.resolve():
             parser.error("--html requires a separate .html file")
+    if args.trend and args.history is None:
+        parser.error("--trend requires --history")
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
+    if (args.since or args.until) and args.history is None:
+        parser.error("--since and --until require --history")
+    if args.since and args.until and args.since > args.until:
+        parser.error("--since must not be later than --until")
     if args.backup_status is not None and args.history is None:
         parser.error("--backup-status requires --history")
     if args.hostname is not None and args.history is None:
@@ -791,10 +839,12 @@ def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     try:
         if args.database.exists():
-            records = get_recent_checks(args.database, args.history,
+            limit = args.history * 2 if args.trend else args.history
+            records = get_recent_checks(args.database, limit,
                                         warnings_only=args.warnings_only, hostname=args.hostname,
-                                        backup_status=args.backup_status)
-        elif args.html or args.summary or args.csv or args.json:
+                                        backup_status=args.backup_status,
+                                        since=args.since, until=args.until)
+        elif args.trend or args.html or args.summary or args.csv or args.json:
             records = []
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
@@ -810,6 +860,8 @@ def show_history(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"ERROR: Could not create report ({exc}).", file=sys.stderr)
             return EXIT_ERROR
+    elif args.trend:
+        print_trend(records, args.history)
     elif args.summary:
         print_summary(records)
     elif args.csv:
