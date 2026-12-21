@@ -601,6 +601,17 @@ class CommandLineTests(TempDirTestCase):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 monitor.parse_arguments(args)
 
+    def test_summary_p95_uses_nearest_rank_and_skips_missing_readings(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        for cpu in [None, 100, *range(19)]:
+            row = dict(DatabaseTests().record(), cpu_usage=cpu, disk_usage=None)
+            monitor.save_health_check(db, row)
+        code, text = self.run_main(["--database", str(db), "--history", "21", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("peak 100.0% (20 readings) | P95: 18.0%", text)
+        self.assertIn("0 readings) | P95: N/A", text)
+
     def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
         db = self.tmp / "checks.db"
         monitor.init_database(db)

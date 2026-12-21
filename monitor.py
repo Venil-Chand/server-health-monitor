@@ -477,9 +477,11 @@ def print_summary(records: list[dict[str, Any]]) -> None:
     for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
+        # Nearest rank: ceil(0.95 * n), converted to a zero-based index.
+        p95 = sorted(values)[(95 * len(values) - 1) // 100] if values else None
         peak = max(values, default=None)
         print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
-              f"({len(values)} {'reading' if len(values) == 1 else 'readings'})")
+              f"({len(values)} {'reading' if len(values) == 1 else 'readings'}) | P95: {format_percent(p95)}")
 
 
 def print_history(records: list[dict[str, Any]]) -> None:
