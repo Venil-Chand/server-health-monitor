@@ -582,6 +582,21 @@ class CommandLineTests(TempDirTestCase):
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 monitor.parse_arguments(args)
 
+    def test_trend_json_handles_short_history_and_missing_readings(self):
+        db = self.tmp / "history.db"
+        args = ["--database", str(db), "--trend-json", "--history", "1"]
+        self.assertEqual(json.loads(self.run_main(args)[1]),
+                         {"window_size": 1, "matched": 0, "metrics": {}})
+        monitor.init_database(db)
+        for cpu in (40, 10):
+            monitor.save_health_check(db, dict(DatabaseTests().record(), cpu_usage=cpu, disk_usage=None))
+        code, output = self.run_main(args)
+        self.assertEqual(code, monitor.EXIT_OK)
+        metrics = json.loads(output)["metrics"]
+        self.assertEqual(metrics["cpu_usage"]["change_points"], -30)
+        self.assertIsNone(metrics["disk_usage"]["change_points"])
+        self.assertEqual(metrics["disk_usage"]["latest_count"], 0)
+
     def test_trend_uses_adjacent_filtered_groups_and_ignores_missing_values(self):
         db = self.tmp / "history.db"
         monitor.init_database(db)
@@ -600,6 +615,17 @@ class CommandLineTests(TempDirTestCase):
         for args in (["--trend"], ["--trend", "--history", "1", "--json"]):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 monitor.parse_arguments(args)
+
+    def test_summary_p95_uses_nearest_rank_and_skips_missing_readings(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        for cpu in [None, 100, *range(19)]:
+            row = dict(DatabaseTests().record(), cpu_usage=cpu, disk_usage=None)
+            monitor.save_health_check(db, row)
+        code, text = self.run_main(["--database", str(db), "--history", "21", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("peak 100.0% (20 readings) | P95: 18.0%", text)
+        self.assertIn("0 readings) | P95: N/A", text)
 
     def test_summary_uses_filtered_window_and_ignores_missing_metrics(self):
         db = self.tmp / "checks.db"
