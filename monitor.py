@@ -451,30 +451,47 @@ def print_dashboard(
     print(SEPARATOR)
 
 
-def print_trend(records: list[dict[str, Any]], size: int) -> None:
-    """Compare adjacent groups of saved checks in newest-first insertion order."""
+RESOURCE_FIELDS = (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage"))
+
+
+def trend_report(records: list[dict[str, Any]], size: int) -> dict[str, Any]:
+    """Build adjacent sample windows in insertion order, newest records first."""
+    metrics = {}
+    report = {"window_size": size, "matched": len(records), "metrics": metrics}
     if len(records) < 2 * size:
+        return report
+    for _, key in RESOURCE_FIELDS:
+        metric = {}
+        for name, window in (("previous", records[size:]), ("latest", records[:size])):
+            values = [row[key] for row in window if row[key] is not None]
+            metric[name] = sum(values) / len(values) if values else None
+            metric[name + "_count"] = len(values)
+        before, after = metric["previous"], metric["latest"]
+        metric["change_points"] = None if None in (before, after) else after - before
+        metrics[key] = metric
+    return report
+
+
+def print_trend(records: list[dict[str, Any]], size: int) -> None:
+    metrics = trend_report(records, size)["metrics"]
+    if not metrics:
         print(f"Need {2 * size} matching checks for comparison. Found {len(records)}.")
         return
     print(f"Previous {size} vs latest {size} checks (average usage)")
-    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
-        means = []
-        counts = []
-        for window in (records[size:], records[:size]):
-            values = [row[key] for row in window if row[key] is not None]
-            counts.append(len(values))
-            means.append(sum(values) / len(values) if values else None)
-        before, after = means
-        change = "N/A" if None in means else f"{after - before:+.1f} percentage points"
+    for label, key in RESOURCE_FIELDS:
+        metric = metrics[key]
+        before, after = metric["previous"], metric["latest"]
+        delta = metric["change_points"]
+        change = "N/A" if delta is None else f"{delta:+.1f} percentage points"
         print(f"{label}: {format_percent(before)} -> {format_percent(after)} "
-              f"({change}, readings {counts[0]} -> {counts[1]})")
+              f"({change}, readings {metric['previous_count']} -> {metric['latest_count']})")
 
 
 def print_summary(records: list[dict[str, Any]]) -> None:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
     print(f"Checks: {len(records)} | Warnings: {warnings}")
-    for label, key in (("CPU", "cpu_usage"), ("Memory", "memory_usage"), ("Disk", "disk_usage")):
+    for label, key in RESOURCE_FIELDS:
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
         # Nearest rank: ceil(0.95 * n), converted to a zero-based index.
@@ -641,6 +658,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--html", type=Path, metavar="REPORT.html",
                         help="write history to a new standalone HTML report")
+    output.add_argument("--trend-json", action="store_true",
+                        help="print the two-window comparison as JSON")
     output.add_argument("--trend", action="store_true",
                         help="compare the latest N matching checks with the preceding N")
     output.add_argument("--summary", action="store_true",
@@ -679,8 +698,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error("--html requires --history")
         if args.html.suffix.lower() != ".html" or args.html.resolve() == args.database.resolve():
             parser.error("--html requires a separate .html file")
-    if args.trend and args.history is None:
-        parser.error("--trend requires --history")
+    if (args.trend or args.trend_json) and args.history is None:
+        parser.error("--trend and --trend-json require --history")
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
@@ -841,12 +860,12 @@ def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     try:
         if args.database.exists():
-            limit = args.history * 2 if args.trend else args.history
+            limit = args.history * 2 if args.trend or args.trend_json else args.history
             records = get_recent_checks(args.database, limit,
                                         warnings_only=args.warnings_only, hostname=args.hostname,
                                         backup_status=args.backup_status,
                                         since=args.since, until=args.until)
-        elif args.trend or args.html or args.summary or args.csv or args.json:
+        elif args.trend or args.trend_json or args.html or args.summary or args.csv or args.json:
             records = []
         else:
             print(f"No monitoring records found (database {args.database} does not exist yet).")
@@ -854,7 +873,7 @@ def show_history(args: argparse.Namespace) -> int:
     except sqlite3.Error as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json or args.csv or args.html else sys.stdout)
+              file=sys.stderr if args.json or args.trend_json or args.csv or args.html else sys.stdout)
         return EXIT_ERROR
     if args.html:
         try:
@@ -862,6 +881,8 @@ def show_history(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"ERROR: Could not create report ({exc}).", file=sys.stderr)
             return EXIT_ERROR
+    elif args.trend_json:
+        print(json.dumps(trend_report(records, args.history)))
     elif args.trend:
         print_trend(records, args.history)
     elif args.summary:
