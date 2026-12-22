@@ -394,6 +394,32 @@ class CommandLineTests(TempDirTestCase):
             code = monitor.main(argv)
         return code, out.getvalue()
 
+    def test_diagnostics_rotate_and_close(self):
+        args = ["--log-dir", str(self.tmp), "--log-kib", "1", "--log-copies", "1"]
+        original = monitor.logger.handlers[:]
+
+        def emit(_):
+            for marker in ("first", "second", "third"):
+                monitor.logger.handle(logging.makeLogRecord(
+                    {"msg": marker + "x" * 750, "levelno": logging.ERROR}))
+            return 0
+
+        with mock.patch.object(monitor, "run_monitor", side_effect=emit):
+            self.assertEqual(self.run_main(args)[0], 0)
+        self.assertEqual(monitor.logger.handlers, original)
+        self.assertIn("third", (self.tmp / "monitor.log").read_text())
+        self.assertIn("second", (self.tmp / "monitor.log.1").read_text())
+        self.assertFalse((self.tmp / "monitor.log.2").exists())
+
+    def test_diagnostic_rotation_protects_inputs_and_database(self):
+        path = self.tmp / "monitor.log.1"
+        path.write_text("keep")
+        for option in ("--database", "--backup-log"):
+            args = ["--log-dir", str(self.tmp), option, str(path), "--history", "1"]
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
+        self.assertEqual(path.read_text(), "keep")
+        self.assertFalse((self.tmp / "monitor.log").exists())
+
     def test_invalid_history_value_rejected(self):
         for bad in ("0", "-5", "abc", "5000"):
             with self.subTest(value=bad), redirect_stderr(io.StringIO()):
