@@ -93,6 +93,16 @@ def default_disk_path() -> str:
     return "/"
 
 
+def _percentage(value):
+    """Treat nonnumeric, nonfinite and impossible readings as missing."""
+    return value if type(value) in (int, float) and 0 <= value <= 100 else None
+
+
+def _sample(value):
+    valid = _percentage(value)
+    return round(valid, 1) if valid is not None else None
+
+
 def collect_system_metrics(
     disk_path: str, cpu_interval: float = DEFAULT_CPU_INTERVAL
 ) -> dict[str, Any]:
@@ -118,20 +128,20 @@ def collect_system_metrics(
     # cpu_percent(interval=...) measures over a real time window. Calling it
     # with no interval the first time always returns a meaningless 0.0.
     try:
-        metrics["cpu_usage"] = round(psutil.cpu_percent(interval=cpu_interval), 1)
+        metrics["cpu_usage"] = _sample(psutil.cpu_percent(interval=cpu_interval))
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(f"CPU usage could not be collected: {exc}")
 
     try:
         memory = psutil.virtual_memory()
-        metrics["memory_usage"] = round(memory.percent, 1)
+        metrics["memory_usage"] = _sample(memory.percent)
         metrics["memory_available"] = memory.available
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(f"Memory usage could not be collected: {exc}")
 
     try:
         disk = psutil.disk_usage(disk_path)
-        metrics["disk_usage"] = round(disk.percent, 1)
+        metrics["disk_usage"] = _sample(disk.percent)
         metrics["disk_free"] = disk.free
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(
@@ -402,7 +412,11 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
-    return [dict(row) for row in rows]
+    records = [dict(row) for row in rows]
+    for record in records:
+        for _, key in RESOURCE_FIELDS:
+            record[key] = _percentage(record[key])
+    return records
 
 
 # ---------------------------------------------------------------------------
