@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import json
 import argparse
+from logging.handlers import RotatingFileHandler
 import logging
 import os
 import platform
@@ -93,6 +94,16 @@ def default_disk_path() -> str:
     return "/"
 
 
+def _percentage(value):
+    """Treat nonnumeric, nonfinite and impossible readings as missing."""
+    return value if type(value) in (int, float) and 0 <= value <= 100 else None
+
+
+def _sample(value):
+    valid = _percentage(value)
+    return round(valid, 1) if valid is not None else None
+
+
 def collect_system_metrics(
     disk_path: str, cpu_interval: float = DEFAULT_CPU_INTERVAL
 ) -> dict[str, Any]:
@@ -118,20 +129,20 @@ def collect_system_metrics(
     # cpu_percent(interval=...) measures over a real time window. Calling it
     # with no interval the first time always returns a meaningless 0.0.
     try:
-        metrics["cpu_usage"] = round(psutil.cpu_percent(interval=cpu_interval), 1)
+        metrics["cpu_usage"] = _sample(psutil.cpu_percent(interval=cpu_interval))
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(f"CPU usage could not be collected: {exc}")
 
     try:
         memory = psutil.virtual_memory()
-        metrics["memory_usage"] = round(memory.percent, 1)
+        metrics["memory_usage"] = _sample(memory.percent)
         metrics["memory_available"] = memory.available
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(f"Memory usage could not be collected: {exc}")
 
     try:
         disk = psutil.disk_usage(disk_path)
-        metrics["disk_usage"] = round(disk.percent, 1)
+        metrics["disk_usage"] = _sample(disk.percent)
         metrics["disk_free"] = disk.free
     except (psutil.Error, OSError) as exc:
         metrics["errors"].append(
@@ -402,7 +413,11 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
-    return [dict(row) for row in rows]
+    records = [dict(row) for row in rows]
+    for record in records:
+        for _, key in RESOURCE_FIELDS:
+            record[key] = _percentage(record[key])
+    return records
 
 
 # ---------------------------------------------------------------------------
@@ -613,6 +628,11 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="TCP connection timeout in seconds (default: 2)")
     parser.add_argument("--keep-last", type=_bounded_number(int, 1, 1000000, "--keep-last"),
                         help="delete older checks for this host after saving the newest N")
+    parser.add_argument("--log-dir", type=Path, help="existing directory for rotating monitor.log diagnostics")
+    parser.add_argument("--log-kib", type=_bounded_number(int, 1, 1048576, "--log-kib"),
+                        help="rotation threshold in KiB (default 1024)")
+    parser.add_argument("--log-copies", type=_bounded_number(int, 1, 20, "--log-copies"),
+                        help="rotated files to retain (default 3)")
     parser.add_argument("--interval", type=_bounded_number(float, 0.1, 86400, "--interval"),
                         help="seconds to wait between completed checks")
     parser.add_argument("--count", type=_bounded_number(int, 1, 1000000, "--count"),
@@ -670,6 +690,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if not args.log_dir and (args.log_kib or args.log_copies):
+        parser.error("--log-kib and --log-copies require --log-dir")
     if args.tcp is not None:
         if args.history is not None:
             parser.error("--tcp cannot be used with --history")
@@ -905,6 +927,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         stream=sys.stderr,
     )
 
+    if args.log_dir is None:
+        return run_monitor(args)
+    try:
+        handler = diagnostic_handler(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"ERROR: Cannot open diagnostic log ({exc}).", file=sys.stderr)
+        return EXIT_ERROR
+    logger.addHandler(handler)
+    try:
+        return run_monitor(args)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+
+
+def diagnostic_handler(args):
+    """Reserve only monitor.log and its numbered copies in the chosen directory."""
+    copies = args.log_copies or 3
+    protected = [args.database, args.backup_log, args.config, args.html]
+    for number in range(copies + 1):
+        path = args.log_dir / ("monitor.log" if not number else f"monitor.log.{number}")
+        if path.is_symlink() or any(
+            other and (path.resolve() == other.resolve()
+                       or (path.exists() and other.exists() and path.samefile(other)))
+            for other in protected
+        ):
+            raise ValueError("choose a separate diagnostic directory")
+    handler = RotatingFileHandler(args.log_dir / "monitor.log", encoding="utf-8",
+                                  maxBytes=(args.log_kib or 1024) * 1024, backupCount=copies)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    return handler
+
+
+def run_monitor(args: argparse.Namespace) -> int:
     if args.history is not None:
         return show_history(args)
 

@@ -272,6 +272,17 @@ class MetricCollectionTests(unittest.TestCase):
     def fake_disk(self):
         return mock.Mock(percent=74.25, free=50 * 1024 ** 3)
 
+    def test_invalid_percentages_become_missing_before_rounding(self):
+        with mock.patch.object(monitor.psutil, "cpu_percent", return_value=float("nan")), \
+                mock.patch.object(monitor.psutil, "virtual_memory", return_value=mock.Mock(percent=-0.01)), \
+                mock.patch.object(monitor.psutil, "disk_usage", return_value=mock.Mock(percent=100.01)):
+            metrics = monitor.collect_system_metrics("/")
+        for _, key in monitor.RESOURCE_FIELDS:
+            self.assertIsNone(metrics[key])
+        status, warnings = monitor.evaluate_health(metrics, SUCCESS_BACKUP)
+        self.assertEqual(status, monitor.STATUS_WARNING)
+        self.assertEqual(len(warnings), 3)
+
     def test_metrics_collected_and_rounded(self):
         with mock.patch.object(monitor.psutil, "cpu_percent", return_value=22.54) as cpu, \
              mock.patch.object(monitor.psutil, "virtual_memory", return_value=self.fake_memory()), \
@@ -382,6 +393,32 @@ class CommandLineTests(TempDirTestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = monitor.main(argv)
         return code, out.getvalue()
+
+    def test_diagnostics_rotate_and_close(self):
+        args = ["--log-dir", str(self.tmp), "--log-kib", "1", "--log-copies", "1"]
+        original = monitor.logger.handlers[:]
+
+        def emit(_):
+            for marker in ("first", "second", "third"):
+                monitor.logger.handle(logging.makeLogRecord(
+                    {"msg": marker + "x" * 750, "levelno": logging.ERROR}))
+            return 0
+
+        with mock.patch.object(monitor, "run_monitor", side_effect=emit):
+            self.assertEqual(self.run_main(args)[0], 0)
+        self.assertEqual(monitor.logger.handlers, original)
+        self.assertIn("third", (self.tmp / "monitor.log").read_text())
+        self.assertIn("second", (self.tmp / "monitor.log.1").read_text())
+        self.assertFalse((self.tmp / "monitor.log.2").exists())
+
+    def test_diagnostic_rotation_protects_inputs_and_database(self):
+        path = self.tmp / "monitor.log.1"
+        path.write_text("keep")
+        for option in ("--database", "--backup-log"):
+            args = ["--log-dir", str(self.tmp), option, str(path), "--history", "1"]
+            self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
+        self.assertEqual(path.read_text(), "keep")
+        self.assertFalse((self.tmp / "monitor.log").exists())
 
     def test_invalid_history_value_rejected(self):
         for bad in ("0", "-5", "abc", "5000"):
@@ -545,6 +582,18 @@ class CommandLineTests(TempDirTestCase):
         args = ["--database", str(db), "--history", "10", "--html", str(report)]
         self.assertEqual(self.run_main(args), (monitor.EXIT_ERROR, ""))
         self.assertFalse(report.exists())
+
+    def test_invalid_saved_metrics_are_null_in_json(self):
+        db = self.tmp / "checks.db"
+        monitor.init_database(db)
+        row = dict(DatabaseTests().record(), cpu_usage=float("inf"), disk_usage="bad", memory_usage=0)
+        monitor.save_health_check(db, row)
+        code, output = self.run_main(["--database", str(db), "--history", "1", "--json"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        record = json.loads(output)[0]
+        self.assertIsNone(record["cpu_usage"])
+        self.assertIsNone(record["disk_usage"])
+        self.assertEqual(record["memory_usage"], 0)
 
     def test_history_filters_backup_status_before_limit(self):
         db = self.tmp / "history.db"
