@@ -624,6 +624,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--tcp", nargs=2, metavar=("IP", "PORT"),
                         help="check one service by IPv4 or IPv6 address on each live check")
+    parser.add_argument("--tcp-alert-after", type=_bounded_number(int, 1, 1000000, "--tcp-alert-after"),
+                        help="log one alert after N consecutive TCP failures in repeat mode")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
                         help="TCP connection timeout in seconds (default: 2)")
     parser.add_argument("--keep-last", type=_bounded_number(int, 1, 1000000, "--keep-last"),
@@ -712,6 +714,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--tcp-timeout requires --tcp")
     if args.keep_last is not None and args.history is not None:
         parser.error("--keep-last cannot be used with --history")
+    if args.tcp_alert_after is not None and (args.interval is None or args.tcp is None):
+        parser.error("--tcp-alert-after requires --tcp and --interval")
     if args.count is not None and args.interval is None:
         parser.error("--count requires --interval")
     if args.interval is not None and args.history is not None:
@@ -777,6 +781,10 @@ def run_check(args: argparse.Namespace) -> int:
         host, port = args.tcp
         endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         result = check_tcp(args.tcp, args.tcp_timeout or 2.0)
+        if args.tcp_alert_after:
+            args.tcp_failures = 0 if result == "connected" else args.tcp_failures + 1
+            if args.tcp_failures == args.tcp_alert_after:
+                logger.warning("TCP alert for %s after %d consecutive failures", endpoint, args.tcp_failures)
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
     # Re-derive the overall status so that ANY warning shown on screen is
@@ -975,6 +983,7 @@ def run_monitor(args: argparse.Namespace) -> int:
 
     if args.interval is None:
         return run_check(args)
+    args.tcp_failures = 0
     completed = 0
     result = EXIT_OK
     try:

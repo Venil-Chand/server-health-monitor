@@ -758,6 +758,22 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("connection refused", output)
         self.assertIn("unreachable", output)
 
+    def test_tcp_alert_once_per_streak_and_rearm_on_recovery(self):
+        outcomes = ["timed out"] * 3 + ["connected", "unreachable", "connection refused"]
+        with mock.patch.object(monitor, "check_tcp", side_effect=outcomes), \
+                mock.patch.object(monitor.time, "sleep"), mock.patch.object(monitor.logger, "warning") as log:
+            code, output = self.run_service(["--tcp", "127.0.0.1", "80", "--interval", "1",
+                                             "--count", "6", "--tcp-alert-after", "2", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(log.call_count, 2)
+        self.assertEqual([json.loads(line)["overall_status"] for line in output.splitlines()],
+                         ["WARNING"] * 3 + ["OK", "WARNING", "WARNING"])
+
+    def test_tcp_alert_requires_repeated_service_checks(self):
+        for flags in (["--interval", "1"], ["--tcp", "127.0.0.1", "80"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments([*flags, "--tcp-alert-after", "2"])
+
     def test_tcp_default_is_disabled(self):
         with mock.patch.object(socket, "create_connection") as connect:
             code, output = self.run_service(["--json"])

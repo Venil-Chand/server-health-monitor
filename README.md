@@ -334,6 +334,8 @@ To see a disk warning without filling your disk, lower the threshold: `python mo
 
 ## Scheduling
 
+With `--interval` and `--tcp`, add `--tcp-alert-after 3` to log one diagnostic alert on the third consecutive failure. A successful connection or process restart resets the streak. Individual warnings and exit codes remain unchanged. No external messages are sent.
+
 TCP monitoring is off by default. A connection only confirms that a listener accepted TCP, without testing application responses or TLS. Live JSON includes a `tcp` object when enabled. Connection failures generate a warning (exit 1) and save the endpoint and reason in history. Successful TCP details are live only. Review addresses before sharing exports.
 
 By default the tool runs once. For foreground monitoring use --interval 60 to wait 60 seconds between completed checks. Add --count 5 to stop after five samples, or use Ctrl+C to interrupt (exit code 130). Completed checks remain saved. JSON mode emits one object per line. A warning persists in the final exit code and storage errors stop monitoring. Each run adds one row to the database.
