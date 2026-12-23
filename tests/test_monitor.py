@@ -803,6 +803,18 @@ class CommandLineTests(TempDirTestCase):
             self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
         sleep.assert_called_once_with(2)
 
+    def test_rotation_config_resolves_relative_directory_and_allows_overrides(self):
+        path = self.tmp / "monitor.json"
+        path.write_text(json.dumps({"log_dir": "logs", "log_kib": 40, "log_copies": 2}))
+        args = monitor.parse_arguments(["--config", str(path), "--log-kib", "80"])
+        self.assertEqual(args.log_dir, self.tmp / "logs")
+        self.assertEqual((args.log_kib, args.log_copies), (80, 2))
+        for bad in ({"log_kib": 10}, {"log_dir": ".", "log_copies": 0},
+                    {"log_dir": ".", "log_kib": True}, {"log_dir": ""}):
+            path.write_text(json.dumps(bad))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--config", str(path)])
+
     def test_config_paths_thresholds_and_cli_precedence(self):
         path = self.tmp / "local.json"
         path.write_text(json.dumps({"database": "checks.db", "cpu_threshold": 70,

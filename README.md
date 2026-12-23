@@ -16,6 +16,8 @@ Example settings.json for a local deployment
 
     {"database": "health.db", "backup_log": "backup.log", "cpu_threshold": 90}
 
+Rotation settings `log_dir`, `log_kib` and `log_copies` use the same limits as the CLI. Relative log directories resolve beside the JSON file. Command-line options override these defaults.
+
 Other supported keys are disk_path, disk_threshold, memory_threshold, cpu_interval and max_backup_age_hours. Use numeric values for thresholds and intervals.
 
 ## Project Overview

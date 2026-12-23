@@ -648,7 +648,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error("Cannot read --config as JSON")
         numeric = {"cpu_threshold", "memory_threshold", "disk_threshold",
                    "max_backup_age_hours", "cpu_interval"}
-        paths = {"database", "backup_log", "disk_path"}
+        paths = {"database", "backup_log", "disk_path", "log_dir"}
+        numeric.update({"log_kib", "log_copies"})
         if not isinstance(settings, dict) or settings.keys() - (numeric | paths):
             parser.error("Expected a JSON object with supported configuration keys")
         defaults = {}
