@@ -16,6 +16,8 @@ Example settings.json for a local deployment
 
     {"database": "health.db", "backup_log": "backup.log", "cpu_threshold": 90}
 
+Rotation settings `log_dir`, `log_kib` and `log_copies` use the same limits as the CLI. Relative log directories resolve beside the JSON file. Command-line options override these defaults.
+
 Other supported keys are disk_path, disk_threshold, memory_threshold, cpu_interval and max_backup_age_hours. Use numeric values for thresholds and intervals.
 
 ## Project Overview
@@ -331,6 +333,8 @@ mv backup.log.bak backup.log
 To see a disk warning without filling your disk, lower the threshold: `python monitor.py --disk-threshold 10`.
 
 ## Scheduling
+
+With `--interval` and `--tcp`, add `--tcp-alert-after 3` to log one diagnostic alert on the third consecutive failure. A successful connection or process restart resets the streak. Individual warnings and exit codes remain unchanged. No external messages are sent.
 
 TCP monitoring is off by default. A connection only confirms that a listener accepted TCP, without testing application responses or TLS. Live JSON includes a `tcp` object when enabled. Connection failures generate a warning (exit 1) and save the endpoint and reason in history. Successful TCP details are live only. Review addresses before sharing exports.
 

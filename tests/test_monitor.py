@@ -758,6 +758,22 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("connection refused", output)
         self.assertIn("unreachable", output)
 
+    def test_tcp_alert_once_per_streak_and_rearm_on_recovery(self):
+        outcomes = ["timed out"] * 3 + ["connected", "unreachable", "connection refused"]
+        with mock.patch.object(monitor, "check_tcp", side_effect=outcomes), \
+                mock.patch.object(monitor.time, "sleep"), mock.patch.object(monitor.logger, "warning") as log:
+            code, output = self.run_service(["--tcp", "127.0.0.1", "80", "--interval", "1",
+                                             "--count", "6", "--tcp-alert-after", "2", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(log.call_count, 2)
+        self.assertEqual([json.loads(line)["overall_status"] for line in output.splitlines()],
+                         ["WARNING"] * 3 + ["OK", "WARNING", "WARNING"])
+
+    def test_tcp_alert_requires_repeated_service_checks(self):
+        for flags in (["--interval", "1"], ["--tcp", "127.0.0.1", "80"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments([*flags, "--tcp-alert-after", "2"])
+
     def test_tcp_default_is_disabled(self):
         with mock.patch.object(socket, "create_connection") as connect:
             code, output = self.run_service(["--json"])
@@ -802,6 +818,18 @@ class CommandLineTests(TempDirTestCase):
             self.assertEqual(self.run_main(args)[0], monitor.EXIT_WARNING)
             self.assertEqual(self.run_main(args)[0], monitor.EXIT_ERROR)
         sleep.assert_called_once_with(2)
+
+    def test_rotation_config_resolves_relative_directory_and_allows_overrides(self):
+        path = self.tmp / "monitor.json"
+        path.write_text(json.dumps({"log_dir": "logs", "log_kib": 40, "log_copies": 2}))
+        args = monitor.parse_arguments(["--config", str(path), "--log-kib", "80"])
+        self.assertEqual(args.log_dir, self.tmp / "logs")
+        self.assertEqual((args.log_kib, args.log_copies), (80, 2))
+        for bad in ({"log_kib": 10}, {"log_dir": ".", "log_copies": 0},
+                    {"log_dir": ".", "log_kib": True}, {"log_dir": ""}):
+            path.write_text(json.dumps(bad))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--config", str(path)])
 
     def test_config_paths_thresholds_and_cli_precedence(self):
         path = self.tmp / "local.json"
