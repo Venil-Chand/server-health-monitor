@@ -8,12 +8,15 @@ backup.log and system_health.db are never touched. System metrics are
 mocked so results do not depend on the computer running the tests.
 """
 
+import os
 import socket
 import sqlite3
 import json
 import csv
 import io
 import logging
+import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -58,6 +61,15 @@ class TempDirTestCase(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def locked_folder(self):
+        """Return a folder that this account is not allowed to look into."""
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions and an ordinary account")
+        folder = self.tmp / "locked"
+        folder.mkdir()
+        folder.chmod(0)
+        return folder
 
     def write_log(self, content, mode="w"):
         path = self.tmp / "backup.log"
@@ -176,6 +188,10 @@ class BackupLogTests(TempDirTestCase):
             result = monitor.check_backup_log(path)
         self.assertEqual(result["status"], "LOG_UNREADABLE")
         self.assertIn("denied", result["detail"])
+
+    def test_log_in_a_folder_without_access_is_unreadable_not_missing(self):
+        result = monitor.check_backup_log(self.locked_folder() / "backup.log")
+        self.assertEqual(result["status"], "LOG_UNREADABLE")
 
 
 class HealthEvaluationTests(unittest.TestCase):
@@ -385,6 +401,16 @@ class DatabaseTests(TempDirTestCase):
         monitor.save_health_check(db, self.record(warnings=tricky))
         self.assertEqual(monitor.get_recent_checks(db, 1)[0]["warning_details"], tricky)
 
+    def test_history_opens_a_database_on_a_windows_network_path(self):
+        # What as_uri() returns for \\server\share\health.db. SQLite accepts the
+        # server name only as part of the path, after an empty authority.
+        db = mock.Mock(**{"resolve.return_value.as_uri.return_value":
+                          "file://server/share/health.db"})
+        with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError) as connect, \
+                self.assertRaises(sqlite3.OperationalError):
+            monitor.get_recent_checks(db, 1)
+        self.assertEqual(connect.call_args[0][0], "file:////server/share/health.db?mode=ro")
+
 
 class CommandLineTests(TempDirTestCase):
 
@@ -431,6 +457,36 @@ class CommandLineTests(TempDirTestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
             monitor.parse_arguments(["--disk-path", str(self.tmp / "missing")])
         self.assertEqual(ctx.exception.code, 2)
+
+    def test_disk_path_without_access_is_rejected(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            monitor.parse_arguments(["--disk-path", str(self.locked_folder() / "data")])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_history_without_access_to_the_database_is_an_error(self):
+        db = self.locked_folder() / "health.db"
+        code, output = self.run_main(["--database", str(db), "--history", "3"])
+        self.assertEqual(code, monitor.EXIT_ERROR)
+        self.assertIn("Could not read monitoring history", output)
+
+    def test_text_the_output_cannot_show_does_not_lose_the_check(self):
+        # Windows gives redirected output an old code page such as cp1252.
+        db = self.tmp / "health.db"
+        run = subprocess.run(
+            [sys.executable, monitor.__file__, "--cpu-interval", "0.1", "--database", str(db),
+             "--backup-log", str(self.tmp / "Wait\u0101kere.log")],
+            env=dict(os.environ, PYTHONIOENCODING="cp1252"), capture_output=True, timeout=60)
+        self.assertIn(b"Monitoring record saved successfully.", run.stdout, run.stderr)
+        self.assertEqual(monitor.get_recent_checks(db, 1)[0]["backup_status"], "LOG_MISSING")
+
+    def test_script_runs_in_idle(self):
+        # IDLE replaces stdout with an object that, like StringIO, has no reconfigure().
+        argv = [monitor.__file__, "--history", "1", "--database", str(self.tmp / "none.db")]
+        with mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as output, \
+                self.assertRaises(SystemExit) as ctx:
+            runpy.run_path(monitor.__file__, run_name="__main__")
+        self.assertEqual(ctx.exception.code, monitor.EXIT_OK)
+        self.assertIn("No monitoring records found", output.getvalue())
 
     def test_full_run_ok_then_warning_then_history(self):
         db = self.tmp / "health.db"
@@ -766,6 +822,11 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(json.loads(output)["tcp"]["status"], "timed out")
         saved = monitor.get_recent_checks(self.tmp / "service.db", 1, warnings_only=True)
         self.assertEqual(saved[0]["warning_details"], "TCP service [::1]:8080: timed out.")
+
+    def test_socket_timeout_counts_as_a_timeout(self):
+        # Before Python 3.10, socket.timeout was not a TimeoutError.
+        with mock.patch.object(socket, "create_connection", side_effect=socket.timeout):
+            self.assertEqual(monitor.check_tcp(("127.0.0.1", 80), 0.5), "timed out")
 
     def test_tcp_failure_does_not_stop_repeated_checks(self):
         with mock.patch.object(socket, "create_connection",

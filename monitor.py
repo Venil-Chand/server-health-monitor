@@ -223,12 +223,11 @@ def check_backup_log(path: Path) -> dict[str, Any]:
     """
     result: dict[str, Any] = {"status": BACKUP_UNKNOWN, "timestamp": None, "detail": ""}
 
-    if not path.exists():
-        result.update(status=BACKUP_LOG_MISSING, detail=f"Backup log not found: {path}")
-        return result
-
     try:
         line = read_last_non_empty_line(path)
+    except (FileNotFoundError, NotADirectoryError):
+        result.update(status=BACKUP_LOG_MISSING, detail=f"Backup log not found: {path}")
+        return result
     except UnicodeDecodeError:
         result["detail"] = "Latest log entry is not valid UTF-8 text"
         logger.error("Could not decode %s: latest entry is not valid UTF-8", path)
@@ -389,8 +388,11 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
                       backup_status: Optional[str] = None,
                       since: Optional[date] = None, until: Optional[date] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
-    uri = db_path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
+    uri = db_path.resolve().as_uri()
+    if not uri.startswith("file:///"):
+        # A Windows network path. SQLite needs file:////server/share, not file://server/share.
+        uri = uri.replace("file:", "file://", 1)
+    with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         query = "SELECT * FROM health_checks"
         conditions = []
@@ -754,8 +756,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
         parser.error("--warnings-only requires --history")
-    if args.history is None and not Path(args.disk_path).exists():
-        parser.error(f"--disk-path does not exist: {args.disk_path}")
+    if args.history is None and not os.path.exists(args.disk_path):
+        parser.error(f"--disk-path does not exist or cannot be accessed: {args.disk_path}")
     return args
 
 
@@ -768,7 +770,7 @@ def check_tcp(endpoint: tuple[str, int], timeout: float) -> str:
     try:
         with socket.create_connection(endpoint, timeout=timeout):
             return "connected"
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):  # Different types before Python 3.10.
         return "timed out"
     except ConnectionRefusedError:
         return "connection refused"
@@ -903,18 +905,18 @@ td:last-child {min-width: 14em; white-space: pre-wrap}
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     try:
-        if args.database.exists():
-            limit = args.history * 2 if args.trend or args.trend_json else args.history
-            records = get_recent_checks(args.database, limit,
-                                        warnings_only=args.warnings_only, hostname=args.hostname,
-                                        backup_status=args.backup_status,
-                                        since=args.since, until=args.until)
-        elif args.trend or args.trend_json or args.html or args.summary or args.csv or args.json:
-            records = []
-        else:
+        args.database.stat()  # exists() can report a database it may not look at as missing.
+        limit = args.history * 2 if args.trend or args.trend_json else args.history
+        records = get_recent_checks(args.database, limit,
+                                    warnings_only=args.warnings_only, hostname=args.hostname,
+                                    backup_status=args.backup_status,
+                                    since=args.since, until=args.until)
+    except (FileNotFoundError, NotADirectoryError):
+        if not (args.trend or args.trend_json or args.html or args.summary or args.csv or args.json):
             print(f"No monitoring records found (database {args.database} does not exist yet).")
             return EXIT_OK
-    except sqlite3.Error as exc:
+        records = []
+    except (sqlite3.Error, OSError) as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
               file=sys.stderr if args.json or args.trend_json or args.csv or args.html else sys.stdout)
@@ -1018,4 +1020,7 @@ def run_monitor(args: argparse.Namespace) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):  # Not in IDLE or under pythonw.exe.
+        # Redirected output on Windows cannot show every character. Escape those, do not crash.
+        sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())

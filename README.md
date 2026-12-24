@@ -60,7 +60,7 @@ This tool answers both questions for the machine it runs on, prints a clear repo
 - A metric that cannot be collected produces a warning; the system is never reported healthy on missing data
 - SQLite history with parameterised queries and automatic table creation
 - Meaningful exit codes that separate "the server needs attention" from "the monitoring tool failed"
-- 39 automated tests with mocked metrics and temporary files, run automatically on Windows and Linux with GitHub Actions
+- Automated tests with mocked metrics and temporary files, run automatically on Windows and Linux with GitHub Actions
 
 ## Technologies Used
 
@@ -414,7 +414,7 @@ Edit your crontab with `crontab -e` and add:
 - **Database management:** SQLite schema design, parameterised queries, transactions and connection cleanup
 - **Exception handling:** specific error handling that separates system warnings from tool failures, without hiding errors
 - **Command-line tools:** `argparse` with validated input and built-in help
-- **Testing:** 39 `unittest` tests using mocks, temporary files and boundary-value cases
+- **Testing:** `unittest` tests using mocks, temporary files and boundary-value cases
 - **Git-based development:** version-controlled project with a `.gitignore` that keeps machine-specific data out of the repository
 
 ## Changelog
