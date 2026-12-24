@@ -702,6 +702,16 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertIn("Above current 50%: 1/2", text)
 
+    def test_summary_warning_rates_use_each_hosts_selected_checks(self):
+        db = self.tmp / "hosts.db"
+        monitor.init_database(db)
+        for host, status in [("api", "OK"), ("web", "OK"), ("web", "WARNING"), ("api", "WARNING")]:
+            monitor.save_health_check(db, dict(DatabaseTests().record(status), hostname=host))
+        code, text = self.run_main(["--database", str(db), "--history", "3", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Host 'api': 1/1 warnings (100.0%)", text)
+        self.assertIn("Host 'web': 1/2 warnings (50.0%)", text)
+
     def test_empty_summary_is_read_only(self):
         db = self.tmp / "missing.db"
         code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])

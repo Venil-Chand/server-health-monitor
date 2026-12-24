@@ -506,6 +506,13 @@ def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
     print(f"Checks: {len(records)} | Warnings: {warnings}")
+    hosts = {}
+    for row in records:
+        host = row["hostname"]
+        checks, flagged = hosts.get(host, (0, 0))
+        hosts[host] = (checks + 1, flagged + (row["overall_status"] == STATUS_WARNING))
+    for host, (checks, flagged) in sorted(hosts.items()):
+        print(f"Host {host!r}: {flagged}/{checks} warnings ({flagged / checks:.1%})")
     for label, key in RESOURCE_FIELDS:
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
