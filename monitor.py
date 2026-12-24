@@ -388,8 +388,11 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
                       backup_status: Optional[str] = None,
                       since: Optional[date] = None, until: Optional[date] = None) -> list[dict[str, Any]]:
     """Return up to ``limit`` most recent records, newest first."""
-    uri = db_path.resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
+    uri = db_path.resolve().as_uri()
+    if not uri.startswith("file:///"):
+        # A Windows network path. SQLite needs file:////server/share, not file://server/share.
+        uri = uri.replace("file:", "file://", 1)
+    with closing(sqlite3.connect(uri + "?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         query = "SELECT * FROM health_checks"
         conditions = []

@@ -399,6 +399,16 @@ class DatabaseTests(TempDirTestCase):
         monitor.save_health_check(db, self.record(warnings=tricky))
         self.assertEqual(monitor.get_recent_checks(db, 1)[0]["warning_details"], tricky)
 
+    def test_history_opens_a_database_on_a_windows_network_path(self):
+        # What as_uri() returns for \\server\share\health.db. SQLite accepts the
+        # server name only as part of the path, after an empty authority.
+        db = mock.Mock(**{"resolve.return_value.as_uri.return_value":
+                          "file://server/share/health.db"})
+        with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError) as connect, \
+                self.assertRaises(sqlite3.OperationalError):
+            monitor.get_recent_checks(db, 1)
+        self.assertEqual(connect.call_args[0][0], "file:////server/share/health.db?mode=ro")
+
 
 class CommandLineTests(TempDirTestCase):
 
