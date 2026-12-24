@@ -502,18 +502,31 @@ def print_trend(records: list[dict[str, Any]], size: int) -> None:
               f"({change}, readings {metric['previous_count']} -> {metric['latest_count']})")
 
 
-def print_summary(records: list[dict[str, Any]]) -> None:
+def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> None:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
     print(f"Checks: {len(records)} | Warnings: {warnings}")
+    hosts = {}
+    for row in records:
+        host = row["hostname"]
+        checks, flagged = hosts.get(host, (0, 0))
+        hosts[host] = (checks + 1, flagged + (row["overall_status"] == STATUS_WARNING))
+    for host, (checks, flagged) in sorted(hosts.items()):
+        print(f"Host {host!r}: {flagged}/{checks} warnings ({flagged / checks:.1%})")
     for label, key in RESOURCE_FIELDS:
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
         # Nearest rank: ceil(0.95 * n), converted to a zero-based index.
         p95 = sorted(values)[(95 * len(values) - 1) // 100] if values else None
         peak = max(values, default=None)
+        limit = thresholds[key]
+        comparison = "Threshold disabled"
+        if limit is not None:
+            above = sum(value > limit for value in values)
+            comparison = f"Above current {limit:g}%: {above}/{len(values)}"
         print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
-              f"({len(values)} {'reading' if len(values) == 1 else 'readings'}) | P95: {format_percent(p95)}")
+              f"({len(values)} {'reading' if len(values) == 1 else 'readings'}) | P95: {format_percent(p95)} "
+              f"| {comparison}")
 
 
 def print_history(records: list[dict[str, Any]]) -> None:
@@ -917,7 +930,9 @@ def show_history(args: argparse.Namespace) -> int:
     elif args.trend:
         print_trend(records, args.history)
     elif args.summary:
-        print_summary(records)
+        print_summary(records, {"cpu_usage": args.cpu_threshold,
+                                "memory_usage": args.memory_threshold,
+                                "disk_usage": args.disk_threshold})
     elif args.csv:
         print_csv(records)
     elif args.json:
