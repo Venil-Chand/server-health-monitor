@@ -8,6 +8,7 @@ backup.log and system_health.db are never touched. System metrics are
 mocked so results do not depend on the computer running the tests.
 """
 
+import os
 import socket
 import sqlite3
 import json
@@ -58,6 +59,15 @@ class TempDirTestCase(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def locked_folder(self):
+        """Return a folder that this account is not allowed to look into."""
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions and an ordinary account")
+        folder = self.tmp / "locked"
+        folder.mkdir()
+        folder.chmod(0)
+        return folder
 
     def write_log(self, content, mode="w"):
         path = self.tmp / "backup.log"
@@ -176,6 +186,10 @@ class BackupLogTests(TempDirTestCase):
             result = monitor.check_backup_log(path)
         self.assertEqual(result["status"], "LOG_UNREADABLE")
         self.assertIn("denied", result["detail"])
+
+    def test_log_in_a_folder_without_access_is_unreadable_not_missing(self):
+        result = monitor.check_backup_log(self.locked_folder() / "backup.log")
+        self.assertEqual(result["status"], "LOG_UNREADABLE")
 
 
 class HealthEvaluationTests(unittest.TestCase):
@@ -431,6 +445,17 @@ class CommandLineTests(TempDirTestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
             monitor.parse_arguments(["--disk-path", str(self.tmp / "missing")])
         self.assertEqual(ctx.exception.code, 2)
+
+    def test_disk_path_without_access_is_rejected(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            monitor.parse_arguments(["--disk-path", str(self.locked_folder() / "data")])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_history_without_access_to_the_database_is_an_error(self):
+        db = self.locked_folder() / "health.db"
+        code, output = self.run_main(["--database", str(db), "--history", "3"])
+        self.assertEqual(code, monitor.EXIT_ERROR)
+        self.assertIn("Could not read monitoring history", output)
 
     def test_full_run_ok_then_warning_then_history(self):
         db = self.tmp / "health.db"
