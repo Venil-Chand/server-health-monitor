@@ -692,6 +692,16 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("Memory: average 20.0%, peak 20.0% (1 reading)", text)
         self.assertIn("Disk: average N/A, peak N/A (0 readings)", text)
 
+    def test_summary_compares_valid_samples_to_current_limits(self):
+        db = self.tmp / "limits.db"
+        monitor.init_database(db)
+        for cpu in (None, 50, 51):
+            monitor.save_health_check(db, dict(DatabaseTests().record("OK"), cpu_usage=cpu))
+        code, text = self.run_main(["--database", str(db), "--history", "3",
+                                    "--summary", "--cpu-threshold", "50"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("Above current 50%: 1/2", text)
+
     def test_empty_summary_is_read_only(self):
         db = self.tmp / "missing.db"
         code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])
