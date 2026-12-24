@@ -1020,4 +1020,7 @@ def run_monitor(args: argparse.Namespace) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):  # Not in IDLE or under pythonw.exe.
+        # Redirected output on Windows cannot show every character. Escape those, do not crash.
+        sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())

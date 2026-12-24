@@ -15,6 +15,8 @@ import json
 import csv
 import io
 import logging
+import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -466,6 +468,25 @@ class CommandLineTests(TempDirTestCase):
         code, output = self.run_main(["--database", str(db), "--history", "3"])
         self.assertEqual(code, monitor.EXIT_ERROR)
         self.assertIn("Could not read monitoring history", output)
+
+    def test_text_the_output_cannot_show_does_not_lose_the_check(self):
+        # Windows gives redirected output an old code page such as cp1252.
+        db = self.tmp / "health.db"
+        run = subprocess.run(
+            [sys.executable, monitor.__file__, "--cpu-interval", "0.1", "--database", str(db),
+             "--backup-log", str(self.tmp / "Wait\u0101kere.log")],
+            env=dict(os.environ, PYTHONIOENCODING="cp1252"), capture_output=True, timeout=60)
+        self.assertIn(b"Monitoring record saved successfully.", run.stdout, run.stderr)
+        self.assertEqual(monitor.get_recent_checks(db, 1)[0]["backup_status"], "LOG_MISSING")
+
+    def test_script_runs_in_idle(self):
+        # IDLE replaces stdout with an object that, like StringIO, has no reconfigure().
+        argv = [monitor.__file__, "--history", "1", "--database", str(self.tmp / "none.db")]
+        with mock.patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as output, \
+                self.assertRaises(SystemExit) as ctx:
+            runpy.run_path(monitor.__file__, run_name="__main__")
+        self.assertEqual(ctx.exception.code, monitor.EXIT_OK)
+        self.assertIn("No monitoring records found", output.getvalue())
 
     def test_full_run_ok_then_warning_then_history(self):
         db = self.tmp / "health.db"
