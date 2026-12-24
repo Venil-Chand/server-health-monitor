@@ -26,6 +26,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.13"]
+        include:
+          - os: ubuntu-24.04  # Newer runner images have no Python 3.9.
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

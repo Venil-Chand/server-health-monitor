@@ -802,6 +802,11 @@ class CommandLineTests(TempDirTestCase):
         saved = monitor.get_recent_checks(self.tmp / "service.db", 1, warnings_only=True)
         self.assertEqual(saved[0]["warning_details"], "TCP service [::1]:8080: timed out.")
 
+    def test_socket_timeout_counts_as_a_timeout(self):
+        # Before Python 3.10, socket.timeout was not a TimeoutError.
+        with mock.patch.object(socket, "create_connection", side_effect=socket.timeout):
+            self.assertEqual(monitor.check_tcp(("127.0.0.1", 80), 0.5), "timed out")
+
     def test_tcp_failure_does_not_stop_repeated_checks(self):
         with mock.patch.object(socket, "create_connection",
                                side_effect=[ConnectionRefusedError, OSError]) as connect, \

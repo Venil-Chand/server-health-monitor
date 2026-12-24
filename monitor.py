@@ -770,7 +770,7 @@ def check_tcp(endpoint: tuple[str, int], timeout: float) -> str:
     try:
         with socket.create_connection(endpoint, timeout=timeout):
             return "connected"
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):  # Different types before Python 3.10.
         return "timed out"
     except ConnectionRefusedError:
         return "connection refused"
