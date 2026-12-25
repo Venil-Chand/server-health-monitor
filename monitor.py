@@ -528,7 +528,7 @@ def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[
             comparison = f"Above current {limit:g}%: {above}/{len(values)}"
         print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
               f"({len(values)} {'reading' if len(values) == 1 else 'readings'}) | P95: {format_percent(p95)} "
-              f"| {comparison}")
+              f"| {comparison} | Missing: {len(records) - len(values)}/{len(records)}")
 
 
 def print_history(records: list[dict[str, Any]]) -> None:
