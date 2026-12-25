@@ -768,6 +768,35 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("Host 'api': 1/1 warnings (100.0%)", text)
         self.assertIn("Host 'web': 1/2 warnings (50.0%)", text)
 
+    def test_missing_counts_include_unavailable_but_not_zero(self):
+        db = self.tmp / "missing.db"
+        monitor.init_database(db)
+        for cpu in (0, None):
+            monitor.save_health_check(db, dict(DatabaseTests().record("OK"), cpu_usage=cpu))
+        code, text = self.run_main(["--database", str(db), "--history", "2", "--summary"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertRegex(text, r"CPU: .*Missing: 1/2")
+
+    def test_disk_forecast_requires_single_host_and_valid_growth(self):
+        db = self.tmp / "forecast.db"
+        monitor.init_database(db)
+        rows = []
+        for day, usage in enumerate((70, None, 80), 1):
+            row = dict(DatabaseTests().record(), hostname="web", disk_usage=usage,
+                       timestamp=f"2026-01-0{day}T00:00:00+00:00")
+            monitor.save_health_check(db, row)
+            rows.append(row)
+        args = ["--history", "3", "--summary", "--forecast-same-disk"]
+        with self.assertRaises(SystemExit):
+            monitor.parse_arguments(args)
+        code, text = self.run_main(["--database", str(db), "--hostname", "web", *args])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn("4.00 days from last reading", text)
+        self.assertIn("duplicate", monitor.disk_forecast([rows[0], rows[0]]))
+        rows[-1]["disk_usage"] = 60
+        self.assertEqual(monitor.disk_forecast(rows), "No net growth")
+        self.assertIn("Unavailable", monitor.disk_forecast(rows[:2]))
+
     def test_empty_summary_is_read_only(self):
         db = self.tmp / "missing.db"
         code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])
