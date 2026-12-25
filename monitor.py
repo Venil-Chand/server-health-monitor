@@ -504,6 +504,35 @@ def print_trend(records: list[dict[str, Any]], size: int) -> None:
               f"({change}, readings {metric['previous_count']} -> {metric['latest_count']})")
 
 
+def disk_forecast(records: list[dict[str, Any]]) -> str:
+    """Extrapolate net percentage growth from the oldest to newest valid reading."""
+    samples = []
+    for row in records:
+        if row["disk_usage"] is None:
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"])
+        except (ValueError, TypeError):
+            return "Unavailable (invalid timestamp)"
+        if stamp.tzinfo is None:
+            return "Unavailable (missing time zone)"
+        samples.append((stamp, row["disk_usage"]))
+    if len(samples) < 2:
+        return "Unavailable (need two disk readings)"
+    samples.sort()
+    if any(a[0] == b[0] for a, b in zip(samples, samples[1:])):
+        return "Unavailable (duplicate timestamps)"
+    start, initial = samples[0]
+    end, latest = samples[-1]
+    if latest >= 100:
+        return "Full at last reading"
+    if latest <= initial:
+        return "No net growth"
+    days = (end - start).total_seconds() / 86400
+    remaining = days * (100 - latest) / (latest - initial)
+    return f"{remaining:.2f} days from last reading at constant net growth"
+
+
 def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> None:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -690,6 +719,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
                                  BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
                         help="with --history, select a saved backup status before limiting rows")
+    parser.add_argument("--forecast-same-disk", action="store_true",
+                        help="estimate time to full assuming one disk for the selected host")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
     parser.add_argument("--warnings-only", action="store_true",
                         help="with --history, return only checks that raised warnings")
@@ -752,6 +783,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--since must not be later than --until")
     if args.backup_status is not None and args.history is None:
         parser.error("--backup-status requires --history")
+    if args.forecast_same_disk and (not args.summary or not args.hostname or args.warnings_only):
+        parser.error("--forecast-same-disk requires --summary and --hostname without --warnings-only")
     if args.hostname is not None and args.history is None:
         parser.error("--hostname requires --history")
     if args.warnings_only and args.history is None:
@@ -935,6 +968,8 @@ def show_history(args: argparse.Namespace) -> int:
         print_summary(records, {"cpu_usage": args.cpu_threshold,
                                 "memory_usage": args.memory_threshold,
                                 "disk_usage": args.disk_threshold})
+        if args.forecast_same_disk:
+            print("Disk forecast (assuming same disk):", disk_forecast(records))
     elif args.csv:
         print_csv(records)
     elif args.json:
