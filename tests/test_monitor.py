@@ -832,6 +832,25 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(monitor.disk_forecast(rows), "No net growth")
         self.assertIn("Unavailable", monitor.disk_forecast(rows[:2]))
 
+    def test_json_summary_filters_missing_and_optional_metrics(self):
+        db = self.tmp / "summary.db"
+        args = ["--database", str(db), "--history", "5", "--summary-json", "--hostname", "web",
+                "--max-check-age-hours", "2", "--forecast-same-disk"]
+        self.assertEqual(json.loads(self.run_main(args)[1])["checks"], 0)
+        monitor.init_database(db)
+        for host in ("web", "other"):
+            monitor.save_health_check(db, dict(DatabaseTests().record("WARNING"),
+                                               hostname=host, disk_usage=None))
+        code, text = self.run_main(args)
+        self.assertEqual(code, monitor.EXIT_OK)
+        report = json.loads(text)
+        self.assertEqual(report["checks"], 1)
+        self.assertEqual(report["hosts"]["web"]["warning_rate"], 1)
+        self.assertEqual(report["resources"]["disk_usage"]["missing"], 1)
+        self.assertIsNone(report["resources"]["disk_usage"]["average"])
+        self.assertIn("web", report["freshness"])
+        self.assertIn("Unavailable", report["disk_forecast"])
+
     def test_empty_summary_is_read_only(self):
         db = self.tmp / "missing.db"
         code, text = self.run_main(["--database", str(db), "--history", "5", "--summary"])
