@@ -568,17 +568,15 @@ def sample_freshness(records, hours, now):
     return result
 
 
-def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> None:
+def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> dict[str, Any]:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
-    print(f"Checks: {len(records)} | Warnings: {warnings}")
+    resources = {}
     hosts = {}
     for row in records:
         host = row["hostname"]
         checks, flagged = hosts.get(host, (0, 0))
         hosts[host] = (checks + 1, flagged + (row["overall_status"] == STATUS_WARNING))
-    for host, (checks, flagged) in sorted(hosts.items()):
-        print(f"Host {host!r}: {flagged}/{checks} warnings ({flagged / checks:.1%})")
     for label, key in RESOURCE_FIELDS:
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
@@ -586,13 +584,36 @@ def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[
         p95 = sorted(values)[(95 * len(values) - 1) // 100] if values else None
         peak = max(values, default=None)
         limit = thresholds[key]
+        resources[key] = {
+            "readings": len(values), "missing": len(records) - len(values),
+            "average": average, "peak": peak, "p95": p95, "threshold": limit,
+            "above_threshold": sum(value > limit for value in values) if limit is not None else None,
+        }
+    return {
+        "checks": len(records), "warnings": warnings, "resources": resources,
+        "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
+                  for host, (total, flagged) in sorted(hosts.items())},
+    }
+
+
+def print_summary(report: dict[str, Any]) -> None:
+    print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
+    for host, counts in report["hosts"].items():
+        print(f"Host {host!r}: {counts['warnings']}/{counts['checks']} warnings ({counts['warning_rate']:.1%})")
+    for label, key in RESOURCE_FIELDS:
+        metric = report["resources"][key]
+        count = metric["readings"]
+        limit = metric["threshold"]
         comparison = "Threshold disabled"
         if limit is not None:
-            above = sum(value > limit for value in values)
-            comparison = f"Above current {limit:g}%: {above}/{len(values)}"
-        print(f"{label}: average {format_percent(average)}, peak {format_percent(peak)} "
-              f"({len(values)} {'reading' if len(values) == 1 else 'readings'}) | P95: {format_percent(p95)} "
-              f"| {comparison} | Missing: {len(records) - len(values)}/{len(records)}")
+            comparison = f"Above current {limit:g}%: {metric['above_threshold']}/{count}"
+        print(f"{label}: average {format_percent(metric['average'])}, peak {format_percent(metric['peak'])} "
+              f"({count} {'reading' if count == 1 else 'readings'}) | P95: {format_percent(metric['p95'])} "
+              f"| {comparison} | Missing: {metric['missing']}/{report['checks']}")
+    for host, status in sorted(report.get("freshness", {}).items()):
+        print(f"Latest selected check for {host!r}: {status}")
+    if "disk_forecast" in report:
+        print("Disk forecast (assuming same disk):", report["disk_forecast"])
 
 
 def print_history(records: list[dict[str, Any]]) -> None:
@@ -765,6 +786,7 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--html", type=Path, metavar="REPORT.html",
                         help="write history to a new standalone HTML report")
+    output.add_argument("--summary-json", action="store_true", help="export history summary as JSON")
     output.add_argument("--trend-json", action="store_true",
                         help="print the two-window comparison as JSON")
     output.add_argument("--trend", action="store_true",
@@ -811,6 +833,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             parser.error("--html requires a separate .html file")
     if (args.trend or args.trend_json) and args.history is None:
         parser.error("--trend and --trend-json require --history")
+    if args.summary_json:
+        args.summary = True
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
     if args.csv and args.history is None:
@@ -993,7 +1017,7 @@ def show_history(args: argparse.Namespace) -> int:
     except (sqlite3.Error, OSError) as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json or args.trend_json or args.csv or args.html else sys.stdout)
+              file=sys.stderr if args.json or args.summary_json or args.trend_json or args.csv or args.html else sys.stdout)
         return EXIT_ERROR
     if args.html:
         try:
@@ -1006,15 +1030,18 @@ def show_history(args: argparse.Namespace) -> int:
     elif args.trend:
         print_trend(records, args.history)
     elif args.summary:
-        print_summary(records, {"cpu_usage": args.cpu_threshold,
-                                "memory_usage": args.memory_threshold,
-                                "disk_usage": args.disk_threshold})
+        report = summary_report(records, {
+            "cpu_usage": args.cpu_threshold, "memory_usage": args.memory_threshold,
+            "disk_usage": args.disk_threshold,
+        })
         if args.max_check_age_hours is not None:
-            freshness = sample_freshness(records, args.max_check_age_hours, datetime.now(timezone.utc))
-            for host, status in sorted(freshness.items()):
-                print(f"Latest selected check for {host!r}: {status}")
+            report["freshness"] = sample_freshness(records, args.max_check_age_hours, datetime.now(timezone.utc))
         if args.forecast_same_disk:
-            print("Disk forecast (assuming same disk):", disk_forecast(records))
+            report["disk_forecast"] = disk_forecast(records)
+        if args.summary_json:
+            print(json.dumps(report, allow_nan=False))
+        else:
+            print_summary(report)
     elif args.csv:
         print_csv(records)
     elif args.json:
