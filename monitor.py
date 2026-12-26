@@ -343,7 +343,11 @@ def init_database(db_path: Path) -> None:
     # success and rolls back if an exception occurs inside the block.
     with closing(sqlite3.connect(db_path)) as conn:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(CREATE_TABLE_SQL)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(health_checks)")}
+            if "disk_path" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN disk_path TEXT")
 
 
 def save_health_check(db_path: Path, record: dict[str, Any], *,
@@ -357,8 +361,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                 """
                 INSERT INTO health_checks (
                     timestamp, hostname, cpu_usage, memory_usage, disk_usage,
-                    backup_status, overall_status, warning_details
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_status, overall_status, warning_details, disk_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["timestamp"],
@@ -369,6 +373,7 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                     record["backup_status"],
                     record["overall_status"],
                     record["warning_details"],
+                    record.get("disk_path"),
                 ),
             )
             if keep_last is not None:
@@ -417,6 +422,8 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
+        if record.get("disk_path") is None:
+            record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
             record[key] = _percentage(record[key])
     return records
@@ -506,6 +513,9 @@ def print_trend(records: list[dict[str, Any]], size: int) -> None:
 
 def disk_forecast(records: list[dict[str, Any]]) -> str:
     """Extrapolate net percentage growth from the oldest to newest valid reading."""
+    paths = {row.get("disk_path") for row in records if row["disk_usage"] is not None}
+    if len(paths) > 1:
+        return "Unavailable (mixed or partially unknown disk paths)"
     samples = []
     for row in records:
         if row["disk_usage"] is None:
@@ -849,6 +859,7 @@ def run_check(args: argparse.Namespace) -> int:
         "hostname": metrics["hostname"],
         "cpu_usage": metrics["cpu_usage"],
         "memory_usage": metrics["memory_usage"],
+        "disk_path": os.path.realpath(metrics["disk_path"]),
         "disk_usage": metrics["disk_usage"],
         "backup_status": backup["status"],
         "overall_status": overall,

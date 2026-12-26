@@ -777,6 +777,25 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertRegex(text, r"CPU: .*Missing: 1/2")
 
+    def test_disk_migration_keeps_old_rows_and_blocks_mixed_forecasts(self):
+        import sqlite3
+        from contextlib import closing
+
+        db = self.tmp / "legacy.db"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute(monitor.CREATE_TABLE_SQL)
+        monitor.init_database(db)
+        monitor.init_database(db)
+        row = DatabaseTests().record()
+        monitor.save_health_check(db, row)
+        monitor.save_health_check(db, dict(row, disk_path="/data"))
+        rows = monitor.get_recent_checks(db, 2)
+        self.assertEqual(rows[0]["disk_path"], "/data")
+        self.assertNotIn("disk_path", rows[1])
+        self.assertIn("mixed", monitor.disk_forecast(rows))
+        rows[1]["disk_path"] = "/other"
+        self.assertIn("mixed", monitor.disk_forecast(rows))
+
     def test_disk_forecast_requires_single_host_and_valid_growth(self):
         db = self.tmp / "forecast.db"
         monitor.init_database(db)
