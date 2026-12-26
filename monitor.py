@@ -343,7 +343,11 @@ def init_database(db_path: Path) -> None:
     # success and rolls back if an exception occurs inside the block.
     with closing(sqlite3.connect(db_path)) as conn:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(CREATE_TABLE_SQL)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(health_checks)")}
+            if "disk_path" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN disk_path TEXT")
 
 
 def save_health_check(db_path: Path, record: dict[str, Any], *,
@@ -357,8 +361,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                 """
                 INSERT INTO health_checks (
                     timestamp, hostname, cpu_usage, memory_usage, disk_usage,
-                    backup_status, overall_status, warning_details
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_status, overall_status, warning_details, disk_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["timestamp"],
@@ -369,6 +373,7 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                     record["backup_status"],
                     record["overall_status"],
                     record["warning_details"],
+                    record.get("disk_path"),
                 ),
             )
             if keep_last is not None:
@@ -417,6 +422,8 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
+        if record.get("disk_path") is None:
+            record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
             record[key] = _percentage(record[key])
     return records
@@ -506,6 +513,9 @@ def print_trend(records: list[dict[str, Any]], size: int) -> None:
 
 def disk_forecast(records: list[dict[str, Any]]) -> str:
     """Extrapolate net percentage growth from the oldest to newest valid reading."""
+    paths = {row.get("disk_path") for row in records if row["disk_usage"] is not None}
+    if len(paths) > 1:
+        return "Unavailable (mixed or partially unknown disk paths)"
     samples = []
     for row in records:
         if row["disk_usage"] is None:
@@ -531,6 +541,31 @@ def disk_forecast(records: list[dict[str, Any]]) -> str:
     days = (end - start).total_seconds() / 86400
     remaining = days * (100 - latest) / (latest - initial)
     return f"{remaining:.2f} days from last reading at constant net growth"
+
+
+def sample_freshness(records, hours, now):
+    """Classify each host using the newest timestamp within the selected sample."""
+    latest = {}
+    for row in records:
+        host = row["hostname"]
+        latest.setdefault(host, None)
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"])
+        except (ValueError, TypeError):
+            continue
+        if stamp.tzinfo is not None and (latest[host] is None or stamp > latest[host]):
+            latest[host] = stamp
+    result = {}
+    for host, stamp in latest.items():
+        if stamp is None:
+            result[host] = "Unknown"
+        elif stamp > now:
+            result[host] = "Future timestamp"
+        elif now - stamp > timedelta(hours=hours):
+            result[host] = "Stale"
+        else:
+            result[host] = "Fresh"
+    return result
 
 
 def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> None:
@@ -719,6 +754,9 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
                                  BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
                         help="with --history, select a saved backup status before limiting rows")
+    parser.add_argument("--max-check-age-hours",
+                        type=_bounded_number(float, 0.1, 24 * 365, "--max-check-age-hours"),
+                        help="flag stale hosts within the selected history summary")
     parser.add_argument("--forecast-same-disk", action="store_true",
                         help="estimate time to full assuming one disk for the selected host")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
@@ -783,6 +821,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--since must not be later than --until")
     if args.backup_status is not None and args.history is None:
         parser.error("--backup-status requires --history")
+    if args.max_check_age_hours is not None and not args.summary:
+        parser.error("--max-check-age-hours requires --summary")
     if args.forecast_same_disk and (not args.summary or not args.hostname or args.warnings_only):
         parser.error("--forecast-same-disk requires --summary and --hostname without --warnings-only")
     if args.hostname is not None and args.history is None:
@@ -849,6 +889,7 @@ def run_check(args: argparse.Namespace) -> int:
         "hostname": metrics["hostname"],
         "cpu_usage": metrics["cpu_usage"],
         "memory_usage": metrics["memory_usage"],
+        "disk_path": os.path.realpath(metrics["disk_path"]),
         "disk_usage": metrics["disk_usage"],
         "backup_status": backup["status"],
         "overall_status": overall,
@@ -968,6 +1009,10 @@ def show_history(args: argparse.Namespace) -> int:
         print_summary(records, {"cpu_usage": args.cpu_threshold,
                                 "memory_usage": args.memory_threshold,
                                 "disk_usage": args.disk_threshold})
+        if args.max_check_age_hours is not None:
+            freshness = sample_freshness(records, args.max_check_age_hours, datetime.now(timezone.utc))
+            for host, status in sorted(freshness.items()):
+                print(f"Latest selected check for {host!r}: {status}")
         if args.forecast_same_disk:
             print("Disk forecast (assuming same disk):", disk_forecast(records))
     elif args.csv:
