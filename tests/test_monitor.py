@@ -777,6 +777,22 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(code, monitor.EXIT_OK)
         self.assertRegex(text, r"CPU: .*Missing: 1/2")
 
+    def test_summary_freshness_uses_newest_aware_timestamp_per_host(self):
+        now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        rows = [{"hostname": host, "timestamp": stamp} for host, stamp in [
+            ("api", "2026-01-01T11:00:00+00:00"), ("api", "2026-01-01T08:00:00+00:00"),
+            ("db", "2026-01-01T10:59:59+00:00"), ("bad", "broken"),
+            ("future", "2026-01-01T13:00:00+00:00")]]
+        self.assertEqual(monitor.sample_freshness(rows, 1, now), {
+            "api": "Fresh", "db": "Stale", "bad": "Unknown", "future": "Future timestamp"})
+        db = self.tmp / "age.db"
+        monitor.init_database(db)
+        monitor.save_health_check(db, dict(DatabaseTests().record(), timestamp="2000-01-01T00:00:00+00:00"))
+        code, text = self.run_main(["--database", str(db), "--history", "1",
+                                    "--summary", "--max-check-age-hours", "1"])
+        self.assertEqual(code, monitor.EXIT_OK)
+        self.assertIn(": Stale", text)
+
     def test_disk_migration_keeps_old_rows_and_blocks_mixed_forecasts(self):
         import sqlite3
         from contextlib import closing

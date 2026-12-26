@@ -543,6 +543,31 @@ def disk_forecast(records: list[dict[str, Any]]) -> str:
     return f"{remaining:.2f} days from last reading at constant net growth"
 
 
+def sample_freshness(records, hours, now):
+    """Classify each host using the newest timestamp within the selected sample."""
+    latest = {}
+    for row in records:
+        host = row["hostname"]
+        latest.setdefault(host, None)
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"])
+        except (ValueError, TypeError):
+            continue
+        if stamp.tzinfo is not None and (latest[host] is None or stamp > latest[host]):
+            latest[host] = stamp
+    result = {}
+    for host, stamp in latest.items():
+        if stamp is None:
+            result[host] = "Unknown"
+        elif stamp > now:
+            result[host] = "Future timestamp"
+        elif now - stamp > timedelta(hours=hours):
+            result[host] = "Stale"
+        else:
+            result[host] = "Fresh"
+    return result
+
+
 def print_summary(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> None:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -729,6 +754,9 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         choices=(BACKUP_SUCCESS, BACKUP_FAILED, BACKUP_UNKNOWN,
                                  BACKUP_LOG_MISSING, BACKUP_LOG_EMPTY, BACKUP_LOG_UNREADABLE),
                         help="with --history, select a saved backup status before limiting rows")
+    parser.add_argument("--max-check-age-hours",
+                        type=_bounded_number(float, 0.1, 24 * 365, "--max-check-age-hours"),
+                        help="flag stale hosts within the selected history summary")
     parser.add_argument("--forecast-same-disk", action="store_true",
                         help="estimate time to full assuming one disk for the selected host")
     parser.add_argument("--hostname", help="with --history, match the exact recorded hostname")
@@ -793,6 +821,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--since must not be later than --until")
     if args.backup_status is not None and args.history is None:
         parser.error("--backup-status requires --history")
+    if args.max_check_age_hours is not None and not args.summary:
+        parser.error("--max-check-age-hours requires --summary")
     if args.forecast_same_disk and (not args.summary or not args.hostname or args.warnings_only):
         parser.error("--forecast-same-disk requires --summary and --hostname without --warnings-only")
     if args.hostname is not None and args.history is None:
@@ -979,6 +1009,10 @@ def show_history(args: argparse.Namespace) -> int:
         print_summary(records, {"cpu_usage": args.cpu_threshold,
                                 "memory_usage": args.memory_threshold,
                                 "disk_usage": args.disk_threshold})
+        if args.max_check_age_hours is not None:
+            freshness = sample_freshness(records, args.max_check_age_hours, datetime.now(timezone.utc))
+            for host, status in sorted(freshness.items()):
+                print(f"Latest selected check for {host!r}: {status}")
         if args.forecast_same_disk:
             print("Disk forecast (assuming same disk):", disk_forecast(records))
     elif args.csv:
