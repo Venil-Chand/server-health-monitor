@@ -24,6 +24,8 @@ import json
 import argparse
 from logging.handlers import RotatingFileHandler
 import logging
+import http.client
+from urllib.parse import urlsplit
 import os
 import platform
 import time
@@ -726,6 +728,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="check one service by IPv4 or IPv6 address on each live check")
     parser.add_argument("--tcp-alert-after", type=_bounded_number(int, 1, 1000000, "--tcp-alert-after"),
                         help="log one alert after N consecutive TCP failures in repeat mode")
+    parser.add_argument("--http-health", metavar="URL",
+                        help="check one HTTP(S) URL for a 2xx response without redirects")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
                         help="TCP connection timeout in seconds (default: 2)")
     parser.add_argument("--keep-last", type=_bounded_number(int, 1, 1000000, "--keep-last"),
@@ -799,6 +803,17 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.http_health is not None:
+        try:
+            url = urlsplit(args.http_health)
+            if (args.history is not None or url.scheme not in ("http", "https")
+                    or not url.hostname or url.username is not None or url.port == 0
+                    or not args.http_health.isascii()
+                    or any(c in args.http_health for c in "?#\\")
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in args.http_health)):
+                raise ValueError
+        except ValueError:
+            parser.error("--http-health needs a live HTTP(S) URL without credentials, query or fragment")
     if not args.log_dir and (args.log_kib or args.log_copies):
         parser.error("--log-kib and --log-copies require --log-dir")
     if args.tcp is not None:
@@ -875,6 +890,19 @@ def check_tcp(endpoint: tuple[str, int], timeout: float) -> str:
         return "unreachable"
 
 
+def check_http(url: str) -> str:
+    """Inspect only the response status, without following redirects or logging URLs."""
+    target = urlsplit(url)
+    connection = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    try:
+        with closing(connection(target.hostname, target.port, timeout=5)) as client:
+            client.request("GET", target.path or "/")
+            with client.getresponse() as response:
+                return str(response.status)
+    except (OSError, http.client.HTTPException, ValueError):
+        return "unavailable"
+
+
 def run_check(args: argparse.Namespace) -> int:
     """Run one complete monitoring cycle and return the process exit code."""
     metrics = collect_system_metrics(args.disk_path, args.cpu_interval)
@@ -899,6 +927,12 @@ def run_check(args: argparse.Namespace) -> int:
                 logger.warning("TCP alert for %s after %d consecutive failures", endpoint, args.tcp_failures)
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
+    if args.http_health:
+        http_status = check_http(args.http_health)
+        if not http_status.startswith("2"):
+            warnings.append(f"HTTP health check: {http_status}.")
+        elif not args.json:
+            print(f"HTTP health check: {http_status}")
     # Re-derive the overall status so that ANY warning shown on screen is
     # also reflected in the saved status and the exit code.
     overall = STATUS_WARNING if warnings else STATUS_OK
@@ -933,6 +967,8 @@ def run_check(args: argparse.Namespace) -> int:
     if args.json:
         if args.tcp is not None:
             record["tcp"] = {"address": host, "port": port, "status": result}
+        if args.http_health:
+            record["http_status"] = http_status
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")

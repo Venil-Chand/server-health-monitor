@@ -882,6 +882,41 @@ class CommandLineTests(TempDirTestCase):
                 mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP):
             return self.run_main(args + extra)
 
+    def test_http_health_uses_get_and_refuses_redirects(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(204 if self.path == "/health" else 302)
+                self.send_header("Location", "/health")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for path, status, expected in [("/health", "204", 0), ("/private", "302", 1)]:
+                    url = f"http://127.0.0.1:{server.server_port}{path}"
+                    code, output = self.run_service(["--http-health", url, "--json"])
+                    self.assertEqual(code, expected)
+                    self.assertEqual(json.loads(output)["http_status"], status)
+                    self.assertNotIn(url, output)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_http_health_rejects_credentials_and_handles_connection_errors(self):
+        with self.assertRaises(SystemExit):
+            monitor.parse_arguments(["--http-health", "https://user@example.org/"])
+        with mock.patch("monitor.http.client.HTTPSConnection.request", side_effect=OSError):
+            code, output = self.run_service(["--http-health", "https://example.org/", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(json.loads(output)["http_status"], "unavailable")
+
     def test_tcp_connects_and_closes_without_sending_data(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
