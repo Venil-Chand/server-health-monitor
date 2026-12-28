@@ -882,6 +882,18 @@ class CommandLineTests(TempDirTestCase):
                 mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP):
             return self.run_main(args + extra)
 
+    def test_sampled_uptime_excludes_legacy_rows_and_groups_hosts(self):
+        db = self.tmp / "uptime.db"
+        monitor.init_database(db)
+        for host, status in [("api", None), ("api", "204"), ("api", "unavailable"),
+                             ("api", "302"), ("web", "200")]:
+            monitor.save_health_check(db, dict(DatabaseTests().record(), hostname=host, http_status=status))
+        args = ["--database", str(db), "--history", "10"]
+        data = json.loads(self.run_main(args + ["--summary-json"])[1])
+        self.assertEqual(data["http_uptime"]["api"], {"successful": 1, "checks": 3, "percent": 33.33})
+        self.assertEqual(data["http_uptime"]["web"]["percent"], 100)
+        self.assertIn("33.33% (1/3 checks)", self.run_main(args + ["--summary", "--hostname", "api"])[1])
+
     def test_http_elapsed_time_is_saved_without_the_url(self):
         with mock.patch.object(monitor, "check_http", return_value="503"), \
                 mock.patch("monitor.time.perf_counter", side_effect=[2, 2.125]):

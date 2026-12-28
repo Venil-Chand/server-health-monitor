@@ -579,6 +579,23 @@ def sample_freshness(records, hours, now):
     return result
 
 
+def http_uptime(records):
+    """Calculate the percentage of observed HTTP checks returning 2xx per host."""
+    totals = {}
+    for row in records:
+        status = row.get("http_status")
+        if status is None:
+            continue
+        host = row["hostname"]
+        counts = totals.setdefault(host, {"checks": 0, "successful": 0})
+        counts["checks"] += 1
+        if status.isdigit() and 200 <= int(status) < 300:
+            counts["successful"] += 1
+    for counts in totals.values():
+        counts["percent"] = round(100 * counts["successful"] / counts["checks"], 2)
+    return totals
+
+
 def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> dict[str, Any]:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -601,6 +618,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
             "above_threshold": sum(value > limit for value in values) if limit is not None else None,
         }
     return {
+        "http_uptime": http_uptime(records),
         "checks": len(records), "warnings": warnings, "resources": resources,
         "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
                   for host, (total, flagged) in sorted(hosts.items())},
@@ -609,6 +627,9 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
 
 def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
+    for host, counts in sorted(report["http_uptime"].items()):
+        print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
+              f"({counts['successful']}/{counts['checks']} checks)")
     for host, counts in report["hosts"].items():
         print(f"Host {host!r}: {counts['warnings']}/{counts['checks']} warnings ({counts['warning_rate']:.1%})")
     for label, key in RESOURCE_FIELDS:
