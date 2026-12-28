@@ -350,6 +350,10 @@ def init_database(db_path: Path) -> None:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(health_checks)")}
             if "disk_path" not in columns:
                 conn.execute("ALTER TABLE health_checks ADD COLUMN disk_path TEXT")
+            if "http_status" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN http_status TEXT")
+            if "http_elapsed_ms" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN http_elapsed_ms REAL")
 
 
 def save_health_check(db_path: Path, record: dict[str, Any], *,
@@ -363,8 +367,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                 """
                 INSERT INTO health_checks (
                     timestamp, hostname, cpu_usage, memory_usage, disk_usage,
-                    backup_status, overall_status, warning_details, disk_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_status, overall_status, warning_details, disk_path, http_status, http_elapsed_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["timestamp"],
@@ -376,6 +380,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                     record["overall_status"],
                     record["warning_details"],
                     record.get("disk_path"),
+                    record.get("http_status"),
+                    record.get("http_elapsed_ms"),
                 ),
             )
             if keep_last is not None:
@@ -424,6 +430,9 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
+        if record.get("http_status") is None:
+            record.pop("http_status", None)
+            record.pop("http_elapsed_ms", None)
         if record.get("disk_path") is None:
             record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
@@ -570,6 +579,23 @@ def sample_freshness(records, hours, now):
     return result
 
 
+def http_uptime(records):
+    """Calculate the percentage of observed HTTP checks returning 2xx per host."""
+    totals = {}
+    for row in records:
+        status = row.get("http_status")
+        if status is None:
+            continue
+        host = row["hostname"]
+        counts = totals.setdefault(host, {"checks": 0, "successful": 0})
+        counts["checks"] += 1
+        if status.isdigit() and 200 <= int(status) < 300:
+            counts["successful"] += 1
+    for counts in totals.values():
+        counts["percent"] = round(100 * counts["successful"] / counts["checks"], 2)
+    return totals
+
+
 def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> dict[str, Any]:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -592,6 +618,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
             "above_threshold": sum(value > limit for value in values) if limit is not None else None,
         }
     return {
+        "http_uptime": http_uptime(records),
         "checks": len(records), "warnings": warnings, "resources": resources,
         "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
                   for host, (total, flagged) in sorted(hosts.items())},
@@ -600,6 +627,9 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
 
 def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
+    for host, counts in sorted(report["http_uptime"].items()):
+        print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
+              f"({counts['successful']}/{counts['checks']} checks)")
     for host, counts in report["hosts"].items():
         print(f"Host {host!r}: {counts['warnings']}/{counts['checks']} warnings ({counts['warning_rate']:.1%})")
     for label, key in RESOURCE_FIELDS:
@@ -928,11 +958,13 @@ def run_check(args: argparse.Namespace) -> int:
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
     if args.http_health:
+        started = time.perf_counter()
         http_status = check_http(args.http_health)
+        http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         if not http_status.startswith("2"):
             warnings.append(f"HTTP health check: {http_status}.")
-        elif not args.json:
-            print(f"HTTP health check: {http_status}")
+        if not args.json:
+            print(f"HTTP health check: {http_status} ({http_elapsed_ms:.2f} ms)")
     # Re-derive the overall status so that ANY warning shown on screen is
     # also reflected in the saved status and the exit code.
     overall = STATUS_WARNING if warnings else STATUS_OK
@@ -953,6 +985,8 @@ def run_check(args: argparse.Namespace) -> int:
         "overall_status": overall,
         "warning_details": "\n".join(warnings),
     }
+    if args.http_health:
+        record.update(http_status=http_status, http_elapsed_ms=http_elapsed_ms)
     try:
         init_database(args.database)
         save_health_check(args.database, record, keep_last=args.keep_last)
@@ -967,8 +1001,6 @@ def run_check(args: argparse.Namespace) -> int:
     if args.json:
         if args.tcp is not None:
             record["tcp"] = {"address": host, "port": port, "status": result}
-        if args.http_health:
-            record["http_status"] = http_status
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")
