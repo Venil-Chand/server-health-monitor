@@ -339,7 +339,7 @@ To see a disk warning without filling your disk, lower the threshold: `python mo
 
 With `--interval` and `--tcp`, add `--tcp-alert-after 3` to log one diagnostic alert on the third consecutive failure. A successful connection or process restart resets the streak. Individual warnings and exit codes remain unchanged. No external messages are sent.
 
-Use `--http-health https://example.org/health` for an authorized service. Each live check sends one GET with a five-second socket timeout and normal TLS verification. Only 2xx succeeds. Redirects are not followed. Use an ASCII URL without secrets, credentials, query or fragment. Live JSON includes `http_status` as text. Failures add a saved warning without the URL.
+Use `--http-health https://example.org/health` for an authorized service. Each live check sends one GET with a five-second socket timeout and normal TLS verification. Only 2xx succeeds. Redirects are not followed. Use an ASCII URL without secrets, credentials, query or fragment. Live JSON and new history records include `http_status` as text and `http_elapsed_ms` through response headers or failure, including connection setup. Failures add a saved warning without the URL.
 
 TCP monitoring is off by default. A connection only confirms that a listener accepted TCP, without testing application responses or TLS. Live JSON includes a `tcp` object when enabled. Connection failures generate a warning (exit 1) and save the endpoint and reason in history. Successful TCP details are live only. Review addresses before sharing exports.
 

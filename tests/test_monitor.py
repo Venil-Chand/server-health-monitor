@@ -882,6 +882,16 @@ class CommandLineTests(TempDirTestCase):
                 mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP):
             return self.run_main(args + extra)
 
+    def test_http_elapsed_time_is_saved_without_the_url(self):
+        with mock.patch.object(monitor, "check_http", return_value="503"), \
+                mock.patch("monitor.time.perf_counter", side_effect=[2, 2.125]):
+            code, output = self.run_service(["--http-health", "https://example.org/private", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(json.loads(output)["http_elapsed_ms"], 125)
+        row = monitor.get_recent_checks(self.tmp / "service.db", 1)[0]
+        self.assertEqual((row["http_status"], row["http_elapsed_ms"]), ("503", 125))
+        self.assertNotIn("private", str(row))
+
     def test_http_health_uses_get_and_refuses_redirects(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread

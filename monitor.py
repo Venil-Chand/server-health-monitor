@@ -350,6 +350,10 @@ def init_database(db_path: Path) -> None:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(health_checks)")}
             if "disk_path" not in columns:
                 conn.execute("ALTER TABLE health_checks ADD COLUMN disk_path TEXT")
+            if "http_status" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN http_status TEXT")
+            if "http_elapsed_ms" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN http_elapsed_ms REAL")
 
 
 def save_health_check(db_path: Path, record: dict[str, Any], *,
@@ -363,8 +367,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                 """
                 INSERT INTO health_checks (
                     timestamp, hostname, cpu_usage, memory_usage, disk_usage,
-                    backup_status, overall_status, warning_details, disk_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_status, overall_status, warning_details, disk_path, http_status, http_elapsed_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["timestamp"],
@@ -376,6 +380,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                     record["overall_status"],
                     record["warning_details"],
                     record.get("disk_path"),
+                    record.get("http_status"),
+                    record.get("http_elapsed_ms"),
                 ),
             )
             if keep_last is not None:
@@ -424,6 +430,9 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
+        if record.get("http_status") is None:
+            record.pop("http_status", None)
+            record.pop("http_elapsed_ms", None)
         if record.get("disk_path") is None:
             record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
@@ -928,11 +937,13 @@ def run_check(args: argparse.Namespace) -> int:
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
     if args.http_health:
+        started = time.perf_counter()
         http_status = check_http(args.http_health)
+        http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         if not http_status.startswith("2"):
             warnings.append(f"HTTP health check: {http_status}.")
-        elif not args.json:
-            print(f"HTTP health check: {http_status}")
+        if not args.json:
+            print(f"HTTP health check: {http_status} ({http_elapsed_ms:.2f} ms)")
     # Re-derive the overall status so that ANY warning shown on screen is
     # also reflected in the saved status and the exit code.
     overall = STATUS_WARNING if warnings else STATUS_OK
@@ -953,6 +964,8 @@ def run_check(args: argparse.Namespace) -> int:
         "overall_status": overall,
         "warning_details": "\n".join(warnings),
     }
+    if args.http_health:
+        record.update(http_status=http_status, http_elapsed_ms=http_elapsed_ms)
     try:
         init_database(args.database)
         save_health_check(args.database, record, keep_last=args.keep_last)
@@ -967,8 +980,6 @@ def run_check(args: argparse.Namespace) -> int:
     if args.json:
         if args.tcp is not None:
             record["tcp"] = {"address": host, "port": port, "status": result}
-        if args.http_health:
-            record["http_status"] = http_status
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")
