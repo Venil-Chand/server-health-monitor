@@ -758,6 +758,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="check one service by IPv4 or IPv6 address on each live check")
     parser.add_argument("--tcp-alert-after", type=_bounded_number(int, 1, 1000000, "--tcp-alert-after"),
                         help="log one alert after N consecutive TCP failures in repeat mode")
+    parser.add_argument("--http-warn-ms", type=_bounded_number(float, 0.01, 86400000, "--http-warn-ms"),
+                        help="warn when an HTTP response exceeds this many milliseconds")
     parser.add_argument("--http-health", metavar="URL",
                         help="check one HTTP(S) URL for a 2xx response without redirects")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
@@ -833,6 +835,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.http_warn_ms is not None and not args.http_health:
+        parser.error("--http-warn-ms requires --http-health")
     if args.http_health is not None:
         try:
             url = urlsplit(args.http_health)
@@ -961,6 +965,9 @@ def run_check(args: argparse.Namespace) -> int:
         started = time.perf_counter()
         http_status = check_http(args.http_health)
         http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        if (args.http_warn_ms is not None and http_status.isdigit()
+                and http_elapsed_ms > args.http_warn_ms):
+            warnings.append(f"HTTP response took {http_elapsed_ms:.2f} ms, exceeding {args.http_warn_ms:g} ms.")
         if not http_status.startswith("2"):
             warnings.append(f"HTTP health check: {http_status}.")
         if not args.json:
