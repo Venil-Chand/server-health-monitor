@@ -894,6 +894,28 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(data["http_uptime"]["web"]["percent"], 100)
         self.assertIn("33.33% (1/3 checks)", self.run_main(args + ["--summary", "--hostname", "api"])[1])
 
+    def test_latency_summary_counts_only_responses_and_separates_hosts(self):
+        db = self.tmp / "latency.db"
+        monitor.init_database(db)
+        for host, status, elapsed in [("app", "200", 0), ("app", "503", 51),
+                                      ("app", "unavailable", 5000), ("api", "204", 10)]:
+            monitor.save_health_check(db, dict(DatabaseTests().record(), hostname=host,
+                                               http_status=status, http_elapsed_ms=elapsed))
+        args = ["--database", str(db), "--history", "10"]
+        times = json.loads(self.run_main(args + ["--summary-json"])[1])["http_latency"]
+        self.assertEqual(times["app"], {"responses": 2, "average_ms": 25.5, "peak_ms": 51})
+        self.assertEqual(times["api"]["average_ms"], 10)
+        self.assertIn("average 25.50 ms, peak 51.00 ms", self.run_main(args + ["--summary"])[1])
+
+    def test_http_warning_is_opt_in_and_strictly_above_limit(self):
+        for extra, expected in [([], 0), (["--http-warn-ms", "125"], 0), (["--http-warn-ms", "124"], 1)]:
+            with mock.patch.object(monitor, "check_http", return_value="204"), \
+                    mock.patch("monitor.time.perf_counter", side_effect=[1, 1.125]):
+                code, output = self.run_service(["--http-health", "https://example.org/", "--json", *extra])
+            self.assertEqual(code, expected)
+            self.assertEqual("HTTP response took" in json.loads(output)["warning_details"], bool(expected))
+        self.assertIn("125.00 ms", monitor.get_recent_checks(self.tmp / "service.db", 1)[0]["warning_details"])
+
     def test_http_elapsed_time_is_saved_without_the_url(self):
         with mock.patch.object(monitor, "check_http", return_value="503"), \
                 mock.patch("monitor.time.perf_counter", side_effect=[2, 2.125]):

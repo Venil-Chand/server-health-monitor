@@ -26,6 +26,7 @@ from logging.handlers import RotatingFileHandler
 import logging
 import http.client
 from urllib.parse import urlsplit
+import math
 import os
 import platform
 import time
@@ -596,6 +597,22 @@ def http_uptime(records):
     return totals
 
 
+def http_latency(records):
+    """Summarize completed responses, including HTTP errors but excluding failed connections."""
+    samples = {}
+    for row in records:
+        elapsed = row.get("http_elapsed_ms")
+        status = row.get("http_status")
+        if (isinstance(status, str) and len(status) == 3 and status.isdigit()
+                and type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0):
+            samples.setdefault(row["hostname"], []).append(elapsed)
+    return {
+        host: {"responses": len(values), "average_ms": round(sum(values) / len(values), 2),
+               "peak_ms": max(values)}
+        for host, values in samples.items()
+    }
+
+
 def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> dict[str, Any]:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -618,6 +635,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
             "above_threshold": sum(value > limit for value in values) if limit is not None else None,
         }
     return {
+        "http_latency": http_latency(records),
         "http_uptime": http_uptime(records),
         "checks": len(records), "warnings": warnings, "resources": resources,
         "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
@@ -627,6 +645,9 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
 
 def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
+    for host, times in sorted(report["http_latency"].items()):
+        print(f"HTTP latency on {host!r}: average {times['average_ms']:.2f} ms, "
+              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses)")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")
@@ -758,6 +779,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="check one service by IPv4 or IPv6 address on each live check")
     parser.add_argument("--tcp-alert-after", type=_bounded_number(int, 1, 1000000, "--tcp-alert-after"),
                         help="log one alert after N consecutive TCP failures in repeat mode")
+    parser.add_argument("--http-warn-ms", type=_bounded_number(float, 0.01, 86400000, "--http-warn-ms"),
+                        help="warn when an HTTP response exceeds this many milliseconds")
     parser.add_argument("--http-health", metavar="URL",
                         help="check one HTTP(S) URL for a 2xx response without redirects")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
@@ -833,6 +856,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.http_warn_ms is not None and not args.http_health:
+        parser.error("--http-warn-ms requires --http-health")
     if args.http_health is not None:
         try:
             url = urlsplit(args.http_health)
@@ -961,6 +986,9 @@ def run_check(args: argparse.Namespace) -> int:
         started = time.perf_counter()
         http_status = check_http(args.http_health)
         http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        if (args.http_warn_ms is not None and http_status.isdigit()
+                and http_elapsed_ms > args.http_warn_ms):
+            warnings.append(f"HTTP response took {http_elapsed_ms:.2f} ms, exceeding {args.http_warn_ms:g} ms.")
         if not http_status.startswith("2"):
             warnings.append(f"HTTP health check: {http_status}.")
         if not args.json:
