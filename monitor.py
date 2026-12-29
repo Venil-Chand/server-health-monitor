@@ -26,6 +26,7 @@ from logging.handlers import RotatingFileHandler
 import logging
 import http.client
 from urllib.parse import urlsplit
+import math
 import os
 import platform
 import time
@@ -596,6 +597,22 @@ def http_uptime(records):
     return totals
 
 
+def http_latency(records):
+    """Summarize completed responses, including HTTP errors but excluding failed connections."""
+    samples = {}
+    for row in records:
+        elapsed = row.get("http_elapsed_ms")
+        status = row.get("http_status")
+        if (isinstance(status, str) and len(status) == 3 and status.isdigit()
+                and type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0):
+            samples.setdefault(row["hostname"], []).append(elapsed)
+    return {
+        host: {"responses": len(values), "average_ms": round(sum(values) / len(values), 2),
+               "peak_ms": max(values)}
+        for host, values in samples.items()
+    }
+
+
 def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional[float]]) -> dict[str, Any]:
     """Report the filtered sample without treating missing readings as zero."""
     warnings = sum(row["overall_status"] == STATUS_WARNING for row in records)
@@ -618,6 +635,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
             "above_threshold": sum(value > limit for value in values) if limit is not None else None,
         }
     return {
+        "http_latency": http_latency(records),
         "http_uptime": http_uptime(records),
         "checks": len(records), "warnings": warnings, "resources": resources,
         "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
@@ -627,6 +645,9 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
 
 def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
+    for host, times in sorted(report["http_latency"].items()):
+        print(f"HTTP latency on {host!r}: average {times['average_ms']:.2f} ms, "
+              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses)")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")
