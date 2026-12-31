@@ -799,6 +799,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="log one alert after N consecutive TCP failures in repeat mode")
     parser.add_argument("--http-warn-ms", type=_bounded_number(float, 0.01, 86400000, "--http-warn-ms"),
                         help="warn when an HTTP response exceeds this many milliseconds")
+    parser.add_argument("--http-alert-after", type=_bounded_number(int, 1, 1000000, "--http-alert-after"),
+                        help="log once after N consecutive failed HTTP checks")
     parser.add_argument("--http-timeout", type=_bounded_number(float, 0.1, 30, "--http-timeout"),
                         help="HTTP socket timeout in seconds (default 5)")
     parser.add_argument("--http-health", metavar="URL",
@@ -912,6 +914,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--tcp-timeout requires --tcp")
     if args.keep_last is not None and args.history is not None:
         parser.error("--keep-last cannot be used with --history")
+    if args.http_alert_after is not None and (args.interval is None or not args.http_health):
+        parser.error("--http-alert-after requires --http-health and --interval")
     if args.tcp_alert_after is not None and (args.interval is None or args.tcp is None):
         parser.error("--tcp-alert-after requires --tcp and --interval")
     if args.count is not None and args.interval is None:
@@ -1011,6 +1015,10 @@ def run_check(args: argparse.Namespace) -> int:
         if (args.http_warn_ms is not None and http_status.isdigit()
                 and http_elapsed_ms > args.http_warn_ms):
             warnings.append(f"HTTP response took {http_elapsed_ms:.2f} ms, exceeding {args.http_warn_ms:g} ms.")
+        if args.http_alert_after:
+            args.http_failures = 0 if http_status.startswith("2") else args.http_failures + 1
+            if args.http_failures == args.http_alert_after:
+                logger.warning("HTTP alert after %d consecutive failures", args.http_failures)
         if not http_status.startswith("2"):
             warnings.append(f"HTTP health check: {http_status}.")
         if not args.json:
@@ -1225,6 +1233,7 @@ def run_monitor(args: argparse.Namespace) -> int:
 
     if args.interval is None:
         return run_check(args)
+    args.http_failures = 0
     args.tcp_failures = 0
     completed = 0
     result = EXIT_OK

@@ -1033,6 +1033,22 @@ class CommandLineTests(TempDirTestCase):
         self.assertIn("connection refused", output)
         self.assertIn("unreachable", output)
 
+    def test_http_alert_rearms_after_success_and_preserves_each_failure(self):
+        outcomes = ["503", "unavailable", "302", "204", "404", "500"]
+        with mock.patch.object(monitor, "check_http", side_effect=outcomes), \
+                mock.patch.object(monitor.time, "sleep"), mock.patch.object(monitor.logger, "warning") as log:
+            code, output = self.run_service(["--http-health", "https://example.org/private", "--interval", "1",
+                                             "--count", "6", "--http-alert-after", "2", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(log.call_args_list, [mock.call("HTTP alert after %d consecutive failures", 2)] * 2)
+        self.assertEqual([json.loads(line)["http_status"] for line in output.splitlines()], outcomes)
+        self.assertEqual(len(monitor.get_recent_checks(self.tmp / "service.db", 6, warnings_only=True)), 5)
+
+    def test_http_alert_requires_repeated_http_checks(self):
+        for flags in (["--interval", "1"], ["--http-health", "https://example.org/"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments([*flags, "--http-alert-after", "2"])
+
     def test_tcp_alert_once_per_streak_and_rearm_on_recovery(self):
         outcomes = ["timed out"] * 3 + ["connected", "unreachable", "connection refused"]
         with mock.patch.object(monitor, "check_tcp", side_effect=outcomes), \
