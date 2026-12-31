@@ -431,9 +431,13 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
-        if record.get("http_status") is None:
+        if not valid_http_status(record.get("http_status")):
             record.pop("http_status", None)
             record.pop("http_elapsed_ms", None)
+        elif "http_elapsed_ms" in record:
+            elapsed = record["http_elapsed_ms"]
+            if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
+                record["http_elapsed_ms"] = None
         if record.get("disk_path") is None:
             record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
@@ -580,12 +584,20 @@ def sample_freshness(records, hours, now):
     return result
 
 
+def valid_http_status(status):
+    """Accept stored response codes or the monitor's connection failure marker."""
+    return status == "unavailable" or (
+        isinstance(status, str) and len(status) == 3 and status.isascii()
+        and status.isdecimal() and 100 <= int(status) <= 599
+    )
+
+
 def http_uptime(records):
     """Calculate the percentage of observed HTTP checks returning 2xx per host."""
     totals = {}
     for row in records:
         status = row.get("http_status")
-        if status is None:
+        if not valid_http_status(status):
             continue
         host = row["hostname"]
         counts = totals.setdefault(host, {"checks": 0, "successful": 0})
@@ -603,7 +615,7 @@ def http_latency(records):
     for row in records:
         elapsed = row.get("http_elapsed_ms")
         status = row.get("http_status")
-        if (isinstance(status, str) and len(status) == 3 and status.isdigit()
+        if (valid_http_status(status) and status != "unavailable"
                 and type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0):
             samples.setdefault(row["hostname"], []).append(elapsed)
     return {

@@ -894,6 +894,20 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(data["http_uptime"]["web"]["percent"], 100)
         self.assertIn("33.33% (1/3 checks)", self.run_main(args + ["--summary", "--hostname", "api"])[1])
 
+    def test_corrupt_http_samples_do_not_break_json_or_distort_uptime(self):
+        db = self.tmp / "invalid-http.db"
+        monitor.init_database(db)
+        for status in ("200", "unavailable", "999", "\u00b2", b"200"):
+            monitor.save_health_check(db, dict(DatabaseTests().record(), hostname="api",
+                                               http_status=status, http_elapsed_ms=float("inf")))
+        args = ["--database", str(db), "--history", "10"]
+        output = self.run_main(args + ["--json"])[1]
+        self.assertNotIn("Infinity", output)
+        self.assertEqual(len(json.loads(output)), 5)
+        report = json.loads(self.run_main(args + ["--summary-json"])[1])
+        self.assertEqual(report["http_uptime"]["api"]["percent"], 50)
+        self.assertEqual(report["http_latency"], {})
+
     def test_latency_summary_counts_only_responses_and_separates_hosts(self):
         db = self.tmp / "latency.db"
         monitor.init_database(db)
