@@ -945,6 +945,19 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual((row["http_status"], row["http_elapsed_ms"]), ("503", 125))
         self.assertNotIn("private", str(row))
 
+    def test_http_timeout_reaches_connection_and_requires_live_url(self):
+        for scheme, client, flags, seconds in [
+            ("http", "HTTPConnection", [], 5.0),
+            ("https", "HTTPSConnection", ["--http-timeout", "0.25"], 0.25),
+        ]:
+            with mock.patch.object(monitor.http.client, client, side_effect=socket.timeout) as connect:
+                code, _ = self.run_service(["--http-health", scheme + "://example.org/", *flags])
+            connect.assert_called_once_with("example.org", None, timeout=seconds)
+            self.assertEqual(code, monitor.EXIT_WARNING)
+        for flags in [[], ["--http-health", "https://example.org/", "--http-timeout", "31"]]:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--http-timeout", "2", *flags])
+
     def test_http_health_uses_get_and_refuses_redirects(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread

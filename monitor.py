@@ -799,6 +799,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="log one alert after N consecutive TCP failures in repeat mode")
     parser.add_argument("--http-warn-ms", type=_bounded_number(float, 0.01, 86400000, "--http-warn-ms"),
                         help="warn when an HTTP response exceeds this many milliseconds")
+    parser.add_argument("--http-timeout", type=_bounded_number(float, 0.1, 30, "--http-timeout"),
+                        help="HTTP socket timeout in seconds (default 5)")
     parser.add_argument("--http-health", metavar="URL",
                         help="check one HTTP(S) URL for a 2xx response without redirects")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
@@ -874,6 +876,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args(argv)
+    if args.http_timeout is not None and not args.http_health:
+        parser.error("--http-timeout requires --http-health")
     if args.http_warn_ms is not None and not args.http_health:
         parser.error("--http-warn-ms requires --http-health")
     if args.http_health is not None:
@@ -963,12 +967,12 @@ def check_tcp(endpoint: tuple[str, int], timeout: float) -> str:
         return "unreachable"
 
 
-def check_http(url: str) -> str:
+def check_http(url: str, timeout: float = 5.0) -> str:
     """Inspect only the response status, without following redirects or logging URLs."""
     target = urlsplit(url)
     connection = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
     try:
-        with closing(connection(target.hostname, target.port, timeout=5)) as client:
+        with closing(connection(target.hostname, target.port, timeout=timeout)) as client:
             client.request("GET", target.path or "/")
             with client.getresponse() as response:
                 return str(response.status)
@@ -1002,7 +1006,7 @@ def run_check(args: argparse.Namespace) -> int:
             warnings.append(f"TCP service {endpoint}: {result}.")
     if args.http_health:
         started = time.perf_counter()
-        http_status = check_http(args.http_health)
+        http_status = check_http(args.http_health, args.http_timeout or 5.0)
         http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         if (args.http_warn_ms is not None and http_status.isdigit()
                 and http_elapsed_ms > args.http_warn_ms):
