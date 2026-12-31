@@ -609,6 +609,11 @@ def http_uptime(records):
     return totals
 
 
+def _p95(values):
+    """Nearest rank, with no interpolation between measurements."""
+    return sorted(values)[(95 * len(values) - 1) // 100] if values else None
+
+
 def http_latency(records):
     """Summarize completed responses, including HTTP errors but excluding failed connections."""
     samples = {}
@@ -620,7 +625,7 @@ def http_latency(records):
             samples.setdefault(row["hostname"], []).append(elapsed)
     return {
         host: {"responses": len(values), "average_ms": round(sum(values) / len(values), 2),
-               "peak_ms": max(values)}
+               "peak_ms": max(values), "p95_ms": _p95(values)}
         for host, values in samples.items()
     }
 
@@ -638,7 +643,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
         # Nearest rank: ceil(0.95 * n), converted to a zero-based index.
-        p95 = sorted(values)[(95 * len(values) - 1) // 100] if values else None
+        p95 = _p95(values)
         peak = max(values, default=None)
         limit = thresholds[key]
         resources[key] = {
@@ -659,7 +664,8 @@ def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
     for host, times in sorted(report["http_latency"].items()):
         print(f"HTTP latency on {host!r}: average {times['average_ms']:.2f} ms, "
-              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses)")
+              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses) "
+              f"| P95: {times['p95_ms']:.2f} ms")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")

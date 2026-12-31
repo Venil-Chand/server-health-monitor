@@ -908,6 +908,11 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual(report["http_uptime"]["api"]["percent"], 50)
         self.assertEqual(report["http_latency"], {})
 
+    def test_http_p95_uses_nearest_rank_without_failed_connections(self):
+        rows = [dict(hostname="web", http_status="204", http_elapsed_ms=n) for n in range(20, 0, -1)]
+        rows.append(dict(hostname="web", http_status="unavailable", http_elapsed_ms=5000))
+        self.assertEqual(monitor.http_latency(rows)["web"]["p95_ms"], 19)
+
     def test_latency_summary_counts_only_responses_and_separates_hosts(self):
         db = self.tmp / "latency.db"
         monitor.init_database(db)
@@ -917,7 +922,7 @@ class CommandLineTests(TempDirTestCase):
                                                http_status=status, http_elapsed_ms=elapsed))
         args = ["--database", str(db), "--history", "10"]
         times = json.loads(self.run_main(args + ["--summary-json"])[1])["http_latency"]
-        self.assertEqual(times["app"], {"responses": 2, "average_ms": 25.5, "peak_ms": 51})
+        self.assertEqual(times["app"], {"responses": 2, "average_ms": 25.5, "peak_ms": 51, "p95_ms": 51})
         self.assertEqual(times["api"]["average_ms"], 10)
         self.assertIn("average 25.50 ms, peak 51.00 ms", self.run_main(args + ["--summary"])[1])
 
