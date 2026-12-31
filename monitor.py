@@ -431,9 +431,13 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
-        if record.get("http_status") is None:
+        if not valid_http_status(record.get("http_status")):
             record.pop("http_status", None)
             record.pop("http_elapsed_ms", None)
+        elif "http_elapsed_ms" in record:
+            elapsed = record["http_elapsed_ms"]
+            if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
+                record["http_elapsed_ms"] = None
         if record.get("disk_path") is None:
             record.pop("disk_path", None)
         for _, key in RESOURCE_FIELDS:
@@ -580,12 +584,20 @@ def sample_freshness(records, hours, now):
     return result
 
 
+def valid_http_status(status):
+    """Accept stored response codes or the monitor's connection failure marker."""
+    return status == "unavailable" or (
+        isinstance(status, str) and len(status) == 3 and status.isascii()
+        and status.isdecimal() and 100 <= int(status) <= 599
+    )
+
+
 def http_uptime(records):
     """Calculate the percentage of observed HTTP checks returning 2xx per host."""
     totals = {}
     for row in records:
         status = row.get("http_status")
-        if status is None:
+        if not valid_http_status(status):
             continue
         host = row["hostname"]
         counts = totals.setdefault(host, {"checks": 0, "successful": 0})
@@ -597,18 +609,23 @@ def http_uptime(records):
     return totals
 
 
+def _p95(values):
+    """Nearest rank, with no interpolation between measurements."""
+    return sorted(values)[(95 * len(values) - 1) // 100] if values else None
+
+
 def http_latency(records):
     """Summarize completed responses, including HTTP errors but excluding failed connections."""
     samples = {}
     for row in records:
         elapsed = row.get("http_elapsed_ms")
         status = row.get("http_status")
-        if (isinstance(status, str) and len(status) == 3 and status.isdigit()
+        if (valid_http_status(status) and status != "unavailable"
                 and type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0):
             samples.setdefault(row["hostname"], []).append(elapsed)
     return {
         host: {"responses": len(values), "average_ms": round(sum(values) / len(values), 2),
-               "peak_ms": max(values)}
+               "peak_ms": max(values), "p95_ms": _p95(values)}
         for host, values in samples.items()
     }
 
@@ -626,7 +643,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
         values = [row[key] for row in records if row[key] is not None]
         average = sum(values) / len(values) if values else None
         # Nearest rank: ceil(0.95 * n), converted to a zero-based index.
-        p95 = sorted(values)[(95 * len(values) - 1) // 100] if values else None
+        p95 = _p95(values)
         peak = max(values, default=None)
         limit = thresholds[key]
         resources[key] = {
@@ -647,7 +664,8 @@ def print_summary(report: dict[str, Any]) -> None:
     print(f"Checks: {report['checks']} | Warnings: {report['warnings']}")
     for host, times in sorted(report["http_latency"].items()):
         print(f"HTTP latency on {host!r}: average {times['average_ms']:.2f} ms, "
-              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses)")
+              f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses) "
+              f"| P95: {times['p95_ms']:.2f} ms")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")
