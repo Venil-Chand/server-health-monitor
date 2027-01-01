@@ -438,3 +438,5 @@ Released under the [MIT Licence](LICENSE).
 ## Endpoint availability
 
 Pair `--http-health` with `--http-label api` to group sampled uptime by alias and monitoring host in summaries (`http_endpoints` in JSON). Use a stable, distinct public alias for each service. Aliases are stored in history. Unlabelled probes only count towards host totals.
+
+Use `--http-maintenance 23:15-01:00` for daily UTC downtime (start inclusive, end exclusive). Skipped HTTP probes reset the alert streak and contribute no availability samples. Live JSON reports `http_skipped` as `maintenance`. System, backup and TCP checks continue.

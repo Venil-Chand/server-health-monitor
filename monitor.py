@@ -759,6 +759,15 @@ def _history_date(text: str) -> date:
     raise argparse.ArgumentTypeError("expected a valid date in YYYY-MM-DD format")
 
 
+def maintenance_active(window, timestamp):
+    """Daily UTC interval with an inclusive start and an exclusive end."""
+    if not window:
+        return False
+    start, end = window.split("-")
+    now = timestamp.astimezone(timezone.utc).strftime("%H:%M")
+    return start <= now < end if start < end else now >= start or now < end
+
+
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -822,6 +831,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="log once after N consecutive failed HTTP checks")
     parser.add_argument("--http-timeout", type=_bounded_number(float, 0.1, 30, "--http-timeout"),
                         help="HTTP socket timeout in seconds (default 5)")
+    parser.add_argument("--http-maintenance", metavar="HH:MM-HH:MM",
+                        help="Skip HTTP probes during this daily UTC interval")
     parser.add_argument("--http-label", help="Public endpoint alias for availability summaries")
     parser.add_argument("--http-health", metavar="URL",
                         help="check one HTTP(S) URL for a 2xx response without redirects")
@@ -902,6 +913,11 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--http-timeout requires --http-health")
     if args.http_warn_ms is not None and not args.http_health:
         parser.error("--http-warn-ms requires --http-health")
+    if args.http_maintenance is not None:
+        clock = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+        window = args.http_maintenance
+        if not args.http_health or not re.fullmatch(f"{clock}-{clock}", window) or window[:5] == window[6:]:
+            parser.error("--http-maintenance requires --http-health and distinct UTC times HH:MM-HH:MM")
     if args.http_label is not None:
         if not args.http_health or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", args.http_label):
             parser.error("--http-label requires --http-health and a public alias of 1-40 letters, digits, _ or -")
@@ -1031,7 +1047,12 @@ def run_check(args: argparse.Namespace) -> int:
                 logger.warning("TCP alert for %s after %d consecutive failures", endpoint, args.tcp_failures)
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
-    if args.http_health:
+    paused = maintenance_active(args.http_maintenance, metrics["timestamp"])
+    if paused:
+        args.http_failures = 0
+        if not args.json:
+            print("HTTP probe skipped during scheduled maintenance.")
+    elif args.http_health:
         started = time.perf_counter()
         http_status = check_http(args.http_health, args.http_timeout or 5.0)
         http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -1066,7 +1087,7 @@ def run_check(args: argparse.Namespace) -> int:
         "overall_status": overall,
         "warning_details": "\n".join(warnings),
     }
-    if args.http_health:
+    if args.http_health and not paused:
         if args.http_label:
             record["http_label"] = args.http_label
         record.update(http_status=http_status, http_elapsed_ms=http_elapsed_ms)
@@ -1084,6 +1105,8 @@ def run_check(args: argparse.Namespace) -> int:
     if args.json:
         if args.tcp is not None:
             record["tcp"] = {"address": host, "port": port, "status": result}
+        if paused:
+            record["http_skipped"] = "maintenance"
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")
