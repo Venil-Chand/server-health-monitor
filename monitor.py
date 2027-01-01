@@ -28,6 +28,7 @@ import http.client
 from urllib.parse import urlsplit
 import math
 import os
+import re
 import platform
 import time
 import socket
@@ -351,6 +352,8 @@ def init_database(db_path: Path) -> None:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(health_checks)")}
             if "disk_path" not in columns:
                 conn.execute("ALTER TABLE health_checks ADD COLUMN disk_path TEXT")
+            if "http_label" not in columns:
+                conn.execute("ALTER TABLE health_checks ADD COLUMN http_label TEXT")
             if "http_status" not in columns:
                 conn.execute("ALTER TABLE health_checks ADD COLUMN http_status TEXT")
             if "http_elapsed_ms" not in columns:
@@ -368,8 +371,8 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                 """
                 INSERT INTO health_checks (
                     timestamp, hostname, cpu_usage, memory_usage, disk_usage,
-                    backup_status, overall_status, warning_details, disk_path, http_status, http_elapsed_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    backup_status, overall_status, warning_details, disk_path, http_label, http_status, http_elapsed_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["timestamp"],
@@ -381,6 +384,7 @@ def save_health_check(db_path: Path, record: dict[str, Any], *,
                     record["overall_status"],
                     record["warning_details"],
                     record.get("disk_path"),
+                    record.get("http_label"),
                     record.get("http_status"),
                     record.get("http_elapsed_ms"),
                 ),
@@ -431,6 +435,8 @@ def get_recent_checks(db_path: Path, limit: int, *, warnings_only: bool = False,
         rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*parameters, limit)).fetchall()
     records = [dict(row) for row in rows]
     for record in records:
+        if not record.get("http_label"):
+            record.pop("http_label", None)
         if not valid_http_status(record.get("http_status")):
             record.pop("http_status", None)
             record.pop("http_elapsed_ms", None)
@@ -592,6 +598,15 @@ def valid_http_status(status):
     )
 
 
+def endpoint_uptime(records):
+    groups = {}
+    for row in records:
+        label = row.get("http_label")
+        if label and valid_http_status(row.get("http_status")):
+            groups.setdefault(label, []).append(row)
+    return {label: http_uptime(rows) for label, rows in groups.items()}
+
+
 def http_uptime(records):
     """Calculate the percentage of observed HTTP checks returning 2xx per host."""
     totals = {}
@@ -653,6 +668,7 @@ def summary_report(records: list[dict[str, Any]], thresholds: dict[str, Optional
         }
     return {
         "http_latency": http_latency(records),
+        "http_endpoints": endpoint_uptime(records),
         "http_uptime": http_uptime(records),
         "checks": len(records), "warnings": warnings, "resources": resources,
         "hosts": {host: {"checks": total, "warnings": flagged, "warning_rate": flagged / total}
@@ -666,6 +682,9 @@ def print_summary(report: dict[str, Any]) -> None:
         print(f"HTTP latency on {host!r}: average {times['average_ms']:.2f} ms, "
               f"peak {times['peak_ms']:.2f} ms ({times['responses']} responses) "
               f"| P95: {times['p95_ms']:.2f} ms")
+    for label, hosts in sorted(report["http_endpoints"].items()):
+        for host, sample in sorted(hosts.items()):
+            print(f"Endpoint {label!r} on {host!r}: {sample['percent']:.2f}% ({sample['checks']} checks)")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")
@@ -740,6 +759,15 @@ def _history_date(text: str) -> date:
     raise argparse.ArgumentTypeError("expected a valid date in YYYY-MM-DD format")
 
 
+def maintenance_active(window, timestamp):
+    """Daily UTC interval with an inclusive start and an exclusive end."""
+    if not window:
+        return False
+    start, end = window.split("-")
+    now = timestamp.astimezone(timezone.utc).strftime("%H:%M")
+    return start <= now < end if start < end else now >= start or now < end
+
+
 def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse and validate command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -803,6 +831,9 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="log once after N consecutive failed HTTP checks")
     parser.add_argument("--http-timeout", type=_bounded_number(float, 0.1, 30, "--http-timeout"),
                         help="HTTP socket timeout in seconds (default 5)")
+    parser.add_argument("--http-maintenance", metavar="HH:MM-HH:MM",
+                        help="Skip HTTP probes during this daily UTC interval")
+    parser.add_argument("--http-label", help="Public endpoint alias for availability summaries")
     parser.add_argument("--http-health", metavar="URL",
                         help="check one HTTP(S) URL for a 2xx response without redirects")
     parser.add_argument("--tcp-timeout", type=_bounded_number(float, 0.1, 30, "--tcp-timeout"),
@@ -882,6 +913,14 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         parser.error("--http-timeout requires --http-health")
     if args.http_warn_ms is not None and not args.http_health:
         parser.error("--http-warn-ms requires --http-health")
+    if args.http_maintenance is not None:
+        clock = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+        window = args.http_maintenance
+        if not args.http_health or not re.fullmatch(f"{clock}-{clock}", window) or window[:5] == window[6:]:
+            parser.error("--http-maintenance requires --http-health and distinct UTC times HH:MM-HH:MM")
+    if args.http_label is not None:
+        if not args.http_health or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", args.http_label):
+            parser.error("--http-label requires --http-health and a public alias of 1-40 letters, digits, _ or -")
     if args.http_health is not None:
         try:
             url = urlsplit(args.http_health)
@@ -1008,7 +1047,12 @@ def run_check(args: argparse.Namespace) -> int:
                 logger.warning("TCP alert for %s after %d consecutive failures", endpoint, args.tcp_failures)
         if result != "connected":
             warnings.append(f"TCP service {endpoint}: {result}.")
-    if args.http_health:
+    paused = maintenance_active(args.http_maintenance, metrics["timestamp"])
+    if paused:
+        args.http_failures = 0
+        if not args.json:
+            print("HTTP probe skipped during scheduled maintenance.")
+    elif args.http_health:
         started = time.perf_counter()
         http_status = check_http(args.http_health, args.http_timeout or 5.0)
         http_elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -1043,7 +1087,9 @@ def run_check(args: argparse.Namespace) -> int:
         "overall_status": overall,
         "warning_details": "\n".join(warnings),
     }
-    if args.http_health:
+    if args.http_health and not paused:
+        if args.http_label:
+            record["http_label"] = args.http_label
         record.update(http_status=http_status, http_elapsed_ms=http_elapsed_ms)
     try:
         init_database(args.database)
@@ -1059,6 +1105,8 @@ def run_check(args: argparse.Namespace) -> int:
     if args.json:
         if args.tcp is not None:
             record["tcp"] = {"address": host, "port": port, "status": result}
+        if paused:
+            record["http_skipped"] = "maintenance"
         print(json.dumps(record))
     else:
         print("Monitoring record saved successfully.")

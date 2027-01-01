@@ -882,6 +882,32 @@ class CommandLineTests(TempDirTestCase):
                 mock.patch.object(monitor, "check_backup_log", return_value=SUCCESS_BACKUP):
             return self.run_main(args + extra)
 
+    def test_maintenance_skips_only_http_and_resumes_at_end(self):
+        args = ["--http-health", "https://example.org", "--json", "--http-maintenance"]
+        with mock.patch.object(monitor, "check_http", return_value="204") as probe:
+            paused = json.loads(self.run_service(args + ["23:15-01:00"])[1])
+            self.assertEqual(paused["http_skipped"], "maintenance")
+            self.assertIn("backup_status", paused)
+            self.assertNotIn("http_status", paused)
+            probe.assert_not_called()
+            active = json.loads(self.run_service(args + ["20:00-23:15"])[1])
+            self.assertEqual(active["http_status"], "204")
+            probe.assert_called_once()
+        midnight = make_metrics()["timestamp"].replace(hour=0)
+        self.assertTrue(monitor.maintenance_active("23:15-01:00", midnight))
+
+    def test_endpoint_aliases_separate_services_without_storing_urls(self):
+        with mock.patch.object(monitor, "check_http", side_effect=["204", "503", "200"]):
+            for label in ["api", "web", "api"]:
+                self.run_service(["--http-health", "https://example.org/private/" + label,
+                                  "--http-label", label, "--json"])
+        db = self.tmp / "service.db"
+        summary = self.run_main(["--database", str(db), "--history", "10", "--summary-json"])[1]
+        endpoints = json.loads(summary)["http_endpoints"]
+        self.assertEqual(next(iter(endpoints["api"].values()))["checks"], 2)
+        self.assertEqual(next(iter(endpoints["web"].values()))["percent"], 0)
+        self.assertNotIn(b"/private/", db.read_bytes())
+
     def test_sampled_uptime_excludes_legacy_rows_and_groups_hosts(self):
         db = self.tmp / "uptime.db"
         monitor.init_database(db)
