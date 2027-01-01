@@ -434,3 +434,7 @@ Edit your crontab with `crontab -e` and add:
 ## Licence
 
 Released under the [MIT Licence](LICENSE).
+
+## Endpoint availability
+
+Pair `--http-health` with `--http-label api` to group sampled uptime by alias and monitoring host in summaries (`http_endpoints` in JSON). Use a stable, distinct public alias for each service. Aliases are stored in history. Unlabelled probes only count towards host totals.
