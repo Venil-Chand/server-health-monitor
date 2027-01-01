@@ -945,6 +945,19 @@ class CommandLineTests(TempDirTestCase):
         self.assertEqual((row["http_status"], row["http_elapsed_ms"]), ("503", 125))
         self.assertNotIn("private", str(row))
 
+    def test_http_timeout_reaches_connection_and_requires_live_url(self):
+        for scheme, client, flags, seconds in [
+            ("http", "HTTPConnection", [], 5.0),
+            ("https", "HTTPSConnection", ["--http-timeout", "0.25"], 0.25),
+        ]:
+            with mock.patch.object(monitor.http.client, client, side_effect=socket.timeout) as connect:
+                code, _ = self.run_service(["--http-health", scheme + "://example.org/", *flags])
+            connect.assert_called_once_with("example.org", None, timeout=seconds)
+            self.assertEqual(code, monitor.EXIT_WARNING)
+        for flags in [[], ["--http-health", "https://example.org/", "--http-timeout", "31"]]:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments(["--http-timeout", "2", *flags])
+
     def test_http_health_uses_get_and_refuses_redirects(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread
@@ -1019,6 +1032,22 @@ class CommandLineTests(TempDirTestCase):
         connect.assert_called_with(("127.0.0.1", 80), timeout=2.0)
         self.assertIn("connection refused", output)
         self.assertIn("unreachable", output)
+
+    def test_http_alert_rearms_after_success_and_preserves_each_failure(self):
+        outcomes = ["503", "unavailable", "302", "204", "404", "500"]
+        with mock.patch.object(monitor, "check_http", side_effect=outcomes), \
+                mock.patch.object(monitor.time, "sleep"), mock.patch.object(monitor.logger, "warning") as log:
+            code, output = self.run_service(["--http-health", "https://example.org/private", "--interval", "1",
+                                             "--count", "6", "--http-alert-after", "2", "--json"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(log.call_args_list, [mock.call("HTTP alert after %d consecutive failures", 2)] * 2)
+        self.assertEqual([json.loads(line)["http_status"] for line in output.splitlines()], outcomes)
+        self.assertEqual(len(monitor.get_recent_checks(self.tmp / "service.db", 6, warnings_only=True)), 5)
+
+    def test_http_alert_requires_repeated_http_checks(self):
+        for flags in (["--interval", "1"], ["--http-health", "https://example.org/"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                monitor.parse_arguments([*flags, "--http-alert-after", "2"])
 
     def test_tcp_alert_once_per_streak_and_rearm_on_recovery(self):
         outcomes = ["timed out"] * 3 + ["connected", "unreachable", "connection refused"]
