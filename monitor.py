@@ -604,7 +604,13 @@ def endpoint_uptime(records):
         label = row.get("http_label")
         if label and valid_http_status(row.get("http_status")):
             groups.setdefault(label, []).append(row)
-    return {label: http_uptime(rows) for label, rows in groups.items()}
+    result = {}
+    for label, rows in groups.items():
+        hosts = http_uptime(rows)
+        for host, latency in http_latency(rows).items():
+            hosts[host]["latency"] = latency
+        result[label] = hosts
+    return result
 
 
 def http_uptime(records):
@@ -685,6 +691,10 @@ def print_summary(report: dict[str, Any]) -> None:
     for label, hosts in sorted(report["http_endpoints"].items()):
         for host, sample in sorted(hosts.items()):
             print(f"Endpoint {label!r} on {host!r}: {sample['percent']:.2f}% ({sample['checks']} checks)")
+            if "latency" in sample:
+                times = sample["latency"]
+                print(f"  Average: {times['average_ms']:.2f} ms | P95: {times['p95_ms']:.2f} ms "
+                      f"({times['responses']} responses)")
     for host, counts in sorted(report["http_uptime"].items()):
         print(f"Sampled HTTP uptime on {host!r}: {counts['percent']:.2f}% "
               f"({counts['successful']}/{counts['checks']} checks)")

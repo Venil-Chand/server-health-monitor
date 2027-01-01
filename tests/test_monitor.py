@@ -939,6 +939,19 @@ class CommandLineTests(TempDirTestCase):
         rows.append(dict(hostname="web", http_status="unavailable", http_elapsed_ms=5000))
         self.assertEqual(monitor.http_latency(rows)["web"]["p95_ms"], 19)
 
+    def test_alias_latency_is_scoped_to_endpoint_and_host(self):
+        rows = [dict(hostname=host, http_label=label, http_status=status, http_elapsed_ms=ms)
+                for host, label, status, ms in [
+                    ("a", "api", "200", 10), ("a", "api", "503", 20),
+                    ("a", "api", "unavailable", 900), ("b", "api", "200", 50),
+                    ("a", "web", "unavailable", 500), ("a", None, "200", 100)]]
+        endpoints = monitor.endpoint_uptime(rows)
+        self.assertEqual(endpoints["api"]["a"]["latency"],
+                         {"average_ms": 15, "p95_ms": 20, "peak_ms": 20, "responses": 2})
+        self.assertEqual(endpoints["api"]["b"]["latency"]["average_ms"], 50)
+        self.assertNotIn("latency", endpoints["web"]["a"])
+        self.assertNotIn(None, endpoints)
+
     def test_latency_summary_counts_only_responses_and_separates_hosts(self):
         db = self.tmp / "latency.db"
         monitor.init_database(db)
