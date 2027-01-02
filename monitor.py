@@ -913,6 +913,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="compare the latest N matching checks with the preceding N")
     output.add_argument("--summary", action="store_true",
                         help="show averages, peaks and warning counts for selected history")
+    parser.add_argument("--min-uptime", type=float, metavar="PERCENT",
+                        help="warn when a labelled endpoint falls below this sampled uptime")
     output.add_argument("--endpoint-csv", action="store_true", help="export sampled HTTP endpoint summaries")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
     output.add_argument("--json", action="store_true",
@@ -983,6 +985,9 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         args.summary = True
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
+    if args.min_uptime is not None:
+        if not args.summary or args.warnings_only or args.backup_status or _percentage(args.min_uptime) is None:
+            parser.error("--min-uptime requires a summary, 0-100 and no warning or backup status filter")
     if args.endpoint_csv and args.history is None:
         parser.error("--endpoint-csv requires --history")
     if args.csv and args.history is None:
@@ -1199,6 +1204,16 @@ td:last-child {min-width: 14em; white-space: pre-wrap}
         out.write("</main></body></html>")
 
 
+def check_uptime(endpoints, minimum):
+    """Compare raw sample counts before rounding percentages for display."""
+    below = []
+    for label, hosts in sorted(endpoints.items()):
+        for host, counts in sorted(hosts.items()):
+            if 100 * counts["successful"] / counts["checks"] < minimum:
+                below.append({"endpoint": label, "hostname": host})
+    return {"minimum_percent": minimum, "below_target": below, "has_samples": bool(endpoints)}
+
+
 def show_history(args: argparse.Namespace) -> int:
     """Print saved history and return the process exit code."""
     try:
@@ -1237,10 +1252,24 @@ def show_history(args: argparse.Namespace) -> int:
             report["freshness"] = sample_freshness(records, args.max_check_age_hours, datetime.now(timezone.utc))
         if args.forecast_same_disk:
             report["disk_forecast"] = disk_forecast(records)
+        target = None
+        if args.min_uptime is not None:
+            target = check_uptime(report["http_endpoints"], args.min_uptime)
+            report["uptime_target"] = target
         if args.summary_json:
             print(json.dumps(report, allow_nan=False))
         else:
             print_summary(report)
+            if target:
+                print(f"Minimum sampled endpoint uptime: {args.min_uptime:g}%")
+                if not target["has_samples"]:
+                    print("No labelled HTTP samples.")
+                for item in target["below_target"]:
+                    print(f"Below target: {item['endpoint']!r} on {item['hostname']!r}")
+        if target and not target["has_samples"]:
+            return EXIT_ERROR
+        if target and target["below_target"]:
+            return EXIT_WARNING
     elif args.endpoint_csv:
         print_endpoint_csv(records)
     elif args.csv:

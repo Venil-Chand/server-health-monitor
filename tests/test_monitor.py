@@ -939,6 +939,22 @@ class CommandLineTests(TempDirTestCase):
         rows.append(dict(hostname="web", http_status="unavailable", http_elapsed_ms=5000))
         self.assertEqual(monitor.http_latency(rows)["web"]["p95_ms"], 19)
 
+    def test_minimum_uptime_distinguishes_missing_equal_and_below(self):
+        db = self.tmp / "threshold.db"
+        args = ["--database", str(db), "--history", "10", "--summary-json", "--min-uptime"]
+        code, output = self.run_main(args + ["99"])
+        self.assertEqual(code, monitor.EXIT_ERROR)
+        self.assertFalse(json.loads(output)["uptime_target"]["has_samples"])
+        monitor.init_database(db)
+        for status in ["200", "503"]:
+            monitor.save_health_check(db, dict(DatabaseTests().record(), hostname="h",
+                                               http_label="api", http_status=status))
+        self.assertEqual(self.run_main(args + ["50"])[0], monitor.EXIT_OK)
+        code, output = self.run_main(args + ["50.001"])
+        self.assertEqual(code, monitor.EXIT_WARNING)
+        self.assertEqual(json.loads(output)["uptime_target"]["below_target"],
+                         [{"endpoint": "api", "hostname": "h"}])
+
     def test_endpoint_csv_preserves_missing_times_and_guards_formulas(self):
         db = self.tmp / "report.db"
         monitor.init_database(db)

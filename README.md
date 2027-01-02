@@ -442,3 +442,5 @@ Pair `--http-health` with `--http-label api` to group sampled uptime by alias an
 Use `--http-maintenance 23:15-01:00` for daily UTC downtime (start inclusive, end exclusive). Skipped HTTP probes reset the alert streak and contribute no availability samples. Live JSON reports `http_skipped` as `maintenance`. System, backup and TCP checks continue.
 
 Use `--history 100 --endpoint-csv` for a CSV row per public alias and monitoring host. Missing timings are blank. The existing history CSV format is unchanged.
+
+Use `--history 100 --summary-json --min-uptime 99.5` (or `--summary`) to evaluate sampled availability for each observed alias and host. Exit 1 means below target, 2 means no labelled samples or an error. The threshold uses unrounded counts. Warning and backup status filters are excluded to avoid biased samples. Missing endpoints cannot be detected without an inventory.
