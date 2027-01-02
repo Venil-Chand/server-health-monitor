@@ -939,6 +939,17 @@ class CommandLineTests(TempDirTestCase):
         rows.append(dict(hostname="web", http_status="unavailable", http_elapsed_ms=5000))
         self.assertEqual(monitor.http_latency(rows)["web"]["p95_ms"], 19)
 
+    def test_endpoint_csv_preserves_missing_times_and_guards_formulas(self):
+        db = self.tmp / "report.db"
+        monitor.init_database(db)
+        for label, status, ms in [("api", "200", 25), ("web", "unavailable", None)]:
+            monitor.save_health_check(db, dict(DatabaseTests().record(), hostname="=host",
+                                               http_label=label, http_status=status, http_elapsed_ms=ms))
+        output = self.run_main(["--database", str(db), "--history", "10", "--endpoint-csv"])[1]
+        api, web = list(csv.DictReader(io.StringIO(output)))
+        self.assertEqual((api["hostname"], float(api["p95_ms"])), ("'=host", 25))
+        self.assertEqual((web["responses"], web["average_ms"]), ("0", ""))
+
     def test_alias_latency_is_scoped_to_endpoint_and_host(self):
         rows = [dict(hostname=host, http_label=label, http_status=status, http_elapsed_ms=ms)
                 for host, label, status, ms in [

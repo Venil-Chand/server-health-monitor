@@ -913,6 +913,7 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help="compare the latest N matching checks with the preceding N")
     output.add_argument("--summary", action="store_true",
                         help="show averages, peaks and warning counts for selected history")
+    output.add_argument("--endpoint-csv", action="store_true", help="export sampled HTTP endpoint summaries")
     output.add_argument("--csv", action="store_true", help="write history to stdout as CSV")
     output.add_argument("--json", action="store_true",
                         help="print a live check as a JSON object or history as a JSON array")
@@ -982,6 +983,8 @@ def parse_arguments(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         args.summary = True
     if args.summary and args.history is None:
         parser.error("--summary requires --history")
+    if args.endpoint_csv and args.history is None:
+        parser.error("--endpoint-csv requires --history")
     if args.csv and args.history is None:
         parser.error("--csv requires --history")
     if (args.since or args.until) and args.history is None:
@@ -1124,19 +1127,31 @@ def run_check(args: argparse.Namespace) -> int:
     return EXIT_OK if overall == STATUS_OK else EXIT_WARNING
 
 
+def csv_cell(value):
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def print_endpoint_csv(records):
+    writer = csv.writer(sys.stdout, lineterminator="\n", quoting=csv.QUOTE_ALL)
+    writer.writerow(["endpoint", "hostname", "checks", "successful", "uptime_percent",
+                     "responses", "average_ms", "p95_ms", "peak_ms"])
+    for label, hosts in sorted(endpoint_uptime(records).items()):
+        for host, sample in sorted(hosts.items()):
+            times = sample.get("latency", {})
+            writer.writerow([csv_cell(label), csv_cell(host), sample["checks"], sample["successful"],
+                             sample["percent"], times.get("responses", 0), times.get("average_ms"),
+                             times.get("p95_ms"), times.get("peak_ms")])
+
+
 def print_csv(records):
     fields = ("id", "timestamp", "hostname", "cpu_usage", "memory_usage", "disk_usage",
               "backup_status", "overall_status", "warning_details")
     writer = csv.writer(sys.stdout, lineterminator="\n", quoting=csv.QUOTE_ALL)
     writer.writerow(fields)
     for record in records:
-        values = []
-        for field in fields:
-            value = record[field]
-            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-                value = "'" + value
-            values.append(value)
-        writer.writerow(values)
+        writer.writerow([csv_cell(record[field]) for field in fields])
 
 
 def write_html_report(path: Path, records: list[dict[str, Any]]) -> None:
@@ -1194,14 +1209,14 @@ def show_history(args: argparse.Namespace) -> int:
                                     backup_status=args.backup_status,
                                     since=args.since, until=args.until)
     except (FileNotFoundError, NotADirectoryError):
-        if not (args.trend or args.trend_json or args.html or args.summary or args.csv or args.json):
+        if not (args.trend or args.trend_json or args.html or args.summary or args.csv or args.endpoint_csv or args.json):
             print(f"No monitoring records found (database {args.database} does not exist yet).")
             return EXIT_OK
         records = []
     except (sqlite3.Error, OSError) as exc:
         logger.error("Could not read history from %s: %s", args.database, exc)
         print(f"ERROR: Could not read monitoring history ({exc}).",
-              file=sys.stderr if args.json or args.summary_json or args.trend_json or args.csv or args.html else sys.stdout)
+              file=sys.stderr if args.json or args.summary_json or args.trend_json or args.csv or args.endpoint_csv or args.html else sys.stdout)
         return EXIT_ERROR
     if args.html:
         try:
@@ -1226,6 +1241,8 @@ def show_history(args: argparse.Namespace) -> int:
             print(json.dumps(report, allow_nan=False))
         else:
             print_summary(report)
+    elif args.endpoint_csv:
+        print_endpoint_csv(records)
     elif args.csv:
         print_csv(records)
     elif args.json:
