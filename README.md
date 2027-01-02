@@ -440,3 +440,7 @@ Released under the [MIT Licence](LICENSE).
 Pair `--http-health` with `--http-label api` to group sampled uptime by alias and monitoring host in summaries (`http_endpoints` in JSON). Use a stable, distinct public alias for each service. Aliases are stored in history. Each alias and host with timed responses includes average and P95 latency. JSON adds a nested `latency` object with response count and peak as well. HTTP errors count as responses, connection failures do not. Unlabelled probes only count towards host totals.
 
 Use `--http-maintenance 23:15-01:00` for daily UTC downtime (start inclusive, end exclusive). Skipped HTTP probes reset the alert streak and contribute no availability samples. Live JSON reports `http_skipped` as `maintenance`. System, backup and TCP checks continue.
+
+Use `--history 100 --endpoint-csv` for a CSV row per public alias and monitoring host. Missing timings are blank. The existing history CSV format is unchanged.
+
+Use `--history 100 --summary-json --min-uptime 99.5` (or `--summary`) to evaluate sampled availability for each observed alias and host. Exit 1 means below target, 2 means no labelled samples or an error. The threshold uses unrounded counts. Warning and backup status filters are excluded to avoid biased samples. Missing endpoints cannot be detected without an inventory.
